@@ -10,10 +10,15 @@
   const PLAYER_WIDTH = 38;
   const PLAYER_HEIGHT = 78;
   const MOVE_ACCELERATION = 1900;
+  const AIR_ACCELERATION = 1100;
   const MAX_RUN_SPEED = 300;
   const FRICTION = 2100;
+  const AIR_FRICTION = 700;
   const GRAVITY = 1500;
+  const JUMP_HOLD_GRAVITY = 1050;
+  const JUMP_RELEASE_MULTIPLIER = 0.45;
   const JUMP_VELOCITY = -650;
+  const JUMP_KEYS = new Set(["ArrowUp", "w", " "]);
   const ROUND_LENGTH = 60;
   const MOVE_WARNING_DURATION = 1.5;
 
@@ -100,6 +105,8 @@
     vx: 0,
     vy: 0,
     onGround: true,
+    jumpReady: true,
+    carriedByPlatform: null,
     facing: 1,
     state: "idle",
     animTime: 0,
@@ -543,6 +550,7 @@
     if (playerOnPlatform) {
       player.x += deltaX;
       player.y += deltaY;
+      player.carriedByPlatform = platform;
     }
     return true;
   }
@@ -1679,6 +1687,8 @@
     player.vx = 0;
     player.vy = 0;
     player.onGround = true;
+    player.jumpReady = true;
+    player.carriedByPlatform = null;
     player.facing = 1;
     player.state = "idle";
     player.animTime = 0;
@@ -1713,6 +1723,10 @@
     if (wrongOrderFeedback === 0) wrongBookId = null;
     player.invulnerabilityTime = Math.max(0, player.invulnerabilityTime - delta);
     player.damageFlash = Math.max(0, player.damageFlash - delta);
+    player.carriedByPlatform = null;
+    interactiveElements.forEach((element) => {
+      if (element.type === "movingPlatform") element.previousY = element.y;
+    });
     updateManualShelfWarnings(delta);
     updateAutomaticShelves(delta);
     updateMovingPlatforms(delta);
@@ -1725,12 +1739,15 @@
       direction = Math.sign(pointerX - player.x);
     }
     if (direction !== 0) {
-      player.vx += direction * MOVE_ACCELERATION * delta;
+      const acceleration = player.onGround ? MOVE_ACCELERATION : AIR_ACCELERATION;
+      player.vx += direction * acceleration * delta;
       player.facing = direction;
     } else if (player.vx > 0) {
-      player.vx = Math.max(0, player.vx - FRICTION * delta);
+      const friction = player.onGround ? FRICTION : AIR_FRICTION;
+      player.vx = Math.max(0, player.vx - friction * delta);
     } else {
-      player.vx = Math.min(0, player.vx + FRICTION * delta);
+      const friction = player.onGround ? FRICTION : AIR_FRICTION;
+      player.vx = Math.min(0, player.vx + friction * delta);
     }
     player.vx = Math.max(-MAX_RUN_SPEED, Math.min(MAX_RUN_SPEED, player.vx));
     const previousX = player.x;
@@ -1773,63 +1790,84 @@
     if (keys.has("ArrowDown") || keys.has("s")) {
       if (!player.onGround) player.vy = Math.min(player.vy + 850 * delta, 900);
     }
-    const previousBounds = playerAABB();
-    player.vy += GRAVITY * delta;
-    player.y += player.vy * delta;
-    let landed = false;
-    for (const solid of solids) {
+    let carriedPlatform = player.carriedByPlatform;
+    if (carriedPlatform) {
       const bounds = playerAABB();
-      const overlapsHorizontally = bounds.right > solid.x && bounds.left < solid.x + solid.width;
-      if (!overlapsHorizontally) continue;
-      if (solid.type === "movingHazard" && intersectsAABB(bounds, solid)) takePlayerDamage();
+      if (bounds.right <= carriedPlatform.x || bounds.left >= carriedPlatform.x + carriedPlatform.width) {
+        carriedPlatform = null;
+      }
+    }
 
-      const crossedTop = previousBounds.bottom <= solid.y && bounds.bottom >= solid.y;
-      const crossedBottom = previousBounds.top >= solid.y + solid.height
-        && bounds.top <= solid.y + solid.height;
-      if (solid.oneWayTop) {
-        if (player.vy >= 0 && crossedTop) {
+    const previousBounds = playerAABB();
+    let landed = Boolean(carriedPlatform);
+    if (carriedPlatform) {
+      player.y = carriedPlatform.y - PLAYER_HEIGHT;
+      player.vy = 0;
+      player.onGround = true;
+    } else {
+      const jumpHeld = Array.from(JUMP_KEYS).some((key) => keys.has(key));
+      const gravity = player.vy < 0 && jumpHeld ? JUMP_HOLD_GRAVITY : GRAVITY;
+      player.vy += gravity * delta;
+      player.y += player.vy * delta;
+      for (const solid of solids) {
+        const bounds = playerAABB();
+        const overlapsHorizontally = bounds.right > solid.x && bounds.left < solid.x + solid.width;
+        if (!overlapsHorizontally) continue;
+        if (solid.type === "movingHazard" && intersectsAABB(bounds, solid)) takePlayerDamage();
+
+        const previousPlatformTop = solid.type === "movingPlatform"
+          ? solid.previousY
+          : solid.y;
+        const crossedTop = previousBounds.bottom <= previousPlatformTop && bounds.bottom >= solid.y;
+        const crossedBottom = previousBounds.top >= solid.y + solid.height
+          && bounds.top <= solid.y + solid.height;
+        if (solid.oneWayTop) {
+          if (player.vy >= 0 && crossedTop) {
+            player.y = solid.y - PLAYER_HEIGHT;
+            player.vy = 0;
+            player.onGround = true;
+            landed = true;
+            break;
+          }
+          continue;
+        }
+
+        if (player.vy > 0 && crossedTop) {
           player.y = solid.y - PLAYER_HEIGHT;
           player.vy = 0;
           player.onGround = true;
           landed = true;
           break;
         }
-        continue;
-      }
-
-      if (player.vy > 0 && crossedTop) {
-        player.y = solid.y - PLAYER_HEIGHT;
-        player.vy = 0;
-        player.onGround = true;
-        landed = true;
-        break;
-      }
-      if (player.vy < 0 && crossedBottom) {
-        player.y = solid.y + solid.height;
-        player.vy = 0;
-        break;
-      }
-
-      if (intersectsAABB(bounds, solid)) {
-        if (player.vy > 0) {
-          player.y = solid.y - PLAYER_HEIGHT;
-          player.vy = 0;
-          player.onGround = true;
-          landed = true;
-        } else if (player.vy < 0) {
+        if (player.vy < 0 && crossedBottom) {
           player.y = solid.y + solid.height;
           player.vy = 0;
+          break;
         }
-        break;
+
+        if (intersectsAABB(bounds, solid)) {
+          if (player.vy > 0) {
+            player.y = solid.y - PLAYER_HEIGHT;
+            player.vy = 0;
+            player.onGround = true;
+            landed = true;
+          } else if (player.vy < 0) {
+            player.y = solid.y + solid.height;
+            player.vy = 0;
+          }
+          break;
+        }
       }
     }
     if (!landed && player.y + PLAYER_HEIGHT >= GROUND_Y) {
       player.y = GROUND_Y - PLAYER_HEIGHT;
       player.vy = 0;
       player.onGround = true;
+      landed = true;
     } else if (!landed) {
       player.onGround = false;
     }
+    if (landed) player.jumpReady = true;
     player.animTime += delta;
     if (!player.onGround) player.state = player.vy < 0 ? "jumping" : "falling";
     else player.state = Math.abs(player.vx) > 25 ? "walking" : "idle";
@@ -1918,9 +1956,11 @@
         state = "over";
         keys.clear();
       }
-    } else if (!event.repeat && state === "playing" && ["ArrowUp", "w", " "].includes(key) && player.onGround) {
+    } else if (!event.repeat && state === "playing" && JUMP_KEYS.has(key)
+      && player.onGround && player.jumpReady) {
       player.vy = JUMP_VELOCITY;
       player.onGround = false;
+      player.jumpReady = false;
       player.state = "jumping";
     }
   });
@@ -1928,6 +1968,10 @@
   window.addEventListener("keyup", (event) => {
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     keys.delete(key);
+    if (JUMP_KEYS.has(key) && !Array.from(JUMP_KEYS).some((jumpKey) => keys.has(jumpKey))) {
+      if (player.vy < 0) player.vy *= JUMP_RELEASE_MULTIPLIER;
+      player.jumpReady = true;
+    }
   });
 
   window.addEventListener("blur", () => keys.clear());
