@@ -1867,7 +1867,9 @@
     } else if (!landed) {
       player.onGround = false;
     }
-    if (landed) player.jumpReady = true;
+    if (landed && !Array.from(JUMP_KEYS).some((key) => keys.has(key))) {
+      player.jumpReady = true;
+    }
     player.animTime += delta;
     if (!player.onGround) player.state = player.vy < 0 ? "jumping" : "falling";
     else player.state = Math.abs(player.vx) > 25 ? "walking" : "idle";
@@ -1956,12 +1958,15 @@
         state = "over";
         keys.clear();
       }
-    } else if (!event.repeat && state === "playing" && JUMP_KEYS.has(key)
-      && player.onGround && player.jumpReady) {
-      player.vy = JUMP_VELOCITY;
-      player.onGround = false;
-      player.jumpReady = false;
-      player.state = "jumping";
+    } else if (!event.repeat && state === "playing" && JUMP_KEYS.has(key)) {
+      if (player.onGround && player.jumpReady) {
+        player.vy = JUMP_VELOCITY;
+        player.onGround = false;
+        player.jumpReady = false;
+        player.state = "jumping";
+      } else if (!player.onGround) {
+        player.jumpReady = false;
+      }
     }
   });
 
@@ -1974,7 +1979,11 @@
     }
   });
 
-  window.addEventListener("blur", () => keys.clear());
+  window.addEventListener("blur", () => {
+    keys.clear();
+    if (player.vy < 0) player.vy *= JUMP_RELEASE_MULTIPLIER;
+    player.jumpReady = true;
+  });
 
   requestAnimationFrame(gameLoop);
 })();
