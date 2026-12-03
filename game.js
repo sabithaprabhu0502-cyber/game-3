@@ -39,8 +39,8 @@
     { type: "platform", x: 110, y: 400, width: 150, height: 18 },
     { type: "platform", x: 390, y: 365, width: 130, height: 18 },
     { type: "platform", x: 810, y: 310, width: 30, height: 18 },
-    createMovableBookcase(520, 438, 60, 50, 6),
-    createMovableBookcase(80, 445, 90, 43, 9),
+    createMovableBookcase(520, 438, 60, 50, 6, [520, 760], 3.5, 2.5, 42),
+    createMovableBookcase(80, 445, 90, 43, 9, [80, 210], 6, 3, 36),
     { type: "obstacle", x: 300, y: 476, width: 42, height: 24 },
     { type: "obstacle", x: 840, y: 472, width: 46, height: 28 },
     { type: "exit", x: 846, y: 278, width: 74, height: 142, open: false, locked: true },
@@ -151,13 +151,20 @@
     return solids;
   }
 
-  function createMovableBookcase(x, y, width, rowHeight, seed) {
+  function createMovableBookcase(x, y, width, rowHeight, seed, positions, initialDelay, interval, speed) {
     const section = createBookcase(x, y, width, 1, rowHeight, seed);
     return {
       ...section,
       type: "movableShelf",
       mobility: "movable",
       height: rowHeight + 12,
+      autoPositions: positions,
+      autoTargetIndex: 1,
+      autoWait: initialDelay,
+      autoInitialDelay: initialDelay,
+      autoInterval: interval,
+      autoSpeed: speed,
+      autoMoving: false,
     };
   }
 
@@ -195,6 +202,64 @@
     if (blocked) return false;
     shelf.x = nextX;
     return true;
+  }
+
+  function tryMoveShelfAutomatically(shelf, amount, solids) {
+    const nextX = shelf.x + amount;
+    if (nextX < 0 || nextX + shelf.width > WIDTH) return false;
+
+    const proposedShelf = { x: nextX, y: shelf.y, width: shelf.width, height: shelf.height };
+    const proposedBounds = makeAABB(nextX, shelf.y, shelf.width, shelf.height);
+    if (solids.some((other) => other !== shelf && intersectsAABB(proposedBounds, other))) return false;
+
+    const playerBounds = playerAABB();
+    const playerOnShelf = player.onGround
+      && Math.abs(playerBounds.bottom - shelf.y) < 1
+      && playerBounds.right > shelf.x
+      && playerBounds.left < shelf.x + shelf.width;
+    const nextPlayerBounds = makeAABB(
+      player.x + amount - PLAYER_WIDTH / 2,
+      player.y,
+      PLAYER_WIDTH,
+      PLAYER_HEIGHT
+    );
+    if (nextPlayerBounds.left < 0 || nextPlayerBounds.right > WIDTH) return false;
+    if (!playerOnShelf && intersectsAABB(nextPlayerBounds, proposedShelf)) return false;
+    if (playerOnShelf && solids.some((other) => other !== shelf && intersectsAABB(nextPlayerBounds, other))) {
+      return false;
+    }
+
+    shelf.x = nextX;
+    if (playerOnShelf) player.x += amount;
+    return true;
+  }
+
+  function updateAutomaticShelves(delta) {
+    const solids = getSolidObjects();
+    interactiveElements.forEach((shelf) => {
+      if (shelf.type !== "movableShelf") return;
+      if (!shelf.autoMoving) {
+        shelf.autoWait -= delta;
+        if (shelf.autoWait > 0) return;
+        shelf.autoMoving = true;
+      }
+
+      const targetX = shelf.autoPositions[shelf.autoTargetIndex];
+      const distance = targetX - shelf.x;
+      if (Math.abs(distance) < 0.5) {
+        shelf.x = targetX;
+        shelf.autoMoving = false;
+        shelf.autoTargetIndex = (shelf.autoTargetIndex + 1) % shelf.autoPositions.length;
+        shelf.autoWait = shelf.autoInterval;
+        return;
+      }
+
+      const amount = Math.sign(distance) * Math.min(Math.abs(distance), shelf.autoSpeed * delta);
+      if (!tryMoveShelfAutomatically(shelf, amount, solids)) {
+        shelf.autoMoving = false;
+        shelf.autoWait = 0.25;
+      }
+    });
   }
 
   function getNearbyCollectible() {
@@ -242,7 +307,7 @@
       && Math.abs(player.x - (element.x + element.width / 2)) < element.width / 2 + PLAYER_WIDTH / 2 + 18
       && player.y < element.y + element.height
       && player.y + PLAYER_HEIGHT > element.y);
-    if (nearShelf) return "Walk into this shelf section to push it.";
+    if (nearShelf) return "Shelves move on a timer; walk into one to push it.";
     return "Move near a target book or the exit to interact.";
   }
 
@@ -912,6 +977,13 @@
       book.collected = false;
     });
     exitDoor.locked = true;
+    interactiveElements.forEach((element) => {
+      if (element.type !== "movableShelf") return;
+      element.x = element.autoPositions[0];
+      element.autoTargetIndex = 1;
+      element.autoWait = element.autoInitialDelay;
+      element.autoMoving = false;
+    });
     player.x = WIDTH / 2;
     player.y = GROUND_Y - PLAYER_HEIGHT;
     player.vx = 0;
@@ -945,6 +1017,7 @@
     if (state !== "playing") return;
     elapsed += delta;
     timeLeft = Math.max(0, ROUND_LENGTH - elapsed);
+    updateAutomaticShelves(delta);
 
     let direction = Number(keys.has("ArrowRight") || keys.has("d"))
       - Number(keys.has("ArrowLeft") || keys.has("a"));
@@ -977,7 +1050,11 @@
       const bounds = playerAABB();
       if (!intersectsAABB(bounds, solid)) continue;
       if (solid.type === "movableShelf" && horizontalMove !== 0
-        && tryMoveShelf(solid, horizontalMove, solids)) continue;
+        && tryMoveShelf(solid, horizontalMove, solids)) {
+        solid.autoMoving = false;
+        solid.autoWait = solid.autoInterval;
+        continue;
+      }
       if (player.vx > 0) player.x = solid.x - halfWidth;
       else if (player.vx < 0) player.x = solid.x + solid.width + halfWidth;
       player.vx = 0;
