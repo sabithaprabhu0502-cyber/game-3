@@ -25,8 +25,8 @@
   const bookColors = ["#b44b39", "#d4a348", "#496e64", "#405c7b", "#8d5b79"];
   const collectibleBooks = [
     { id: "red-atlas", label: "Red Atlas", shortLabel: "ATLAS", x: 185, y: 382, color: "#b44b39", phase: 0, collected: false },
-    { id: "green-ledger", label: "Green Ledger", shortLabel: "LEDGER", x: 430, y: 337, color: "#496e64", phase: 2.1, collected: false },
-    { id: "golden-volume", label: "Golden Volume", shortLabel: "GOLD", x: 900, y: 182, color: "#d4a348", phase: 4.2, collected: false },
+    { id: "green-ledger", label: "Green Ledger", shortLabel: "LEDGER", x: 430, y: 337, color: "#496e64", phase: 2.1, requiredSwitchId: "west-switch", collected: false },
+    { id: "golden-volume", label: "Golden Volume", shortLabel: "GOLD", x: 900, y: 182, color: "#d4a348", phase: 4.2, requiredSwitchId: "east-switch", collected: false },
   ];
   const REQUIRED_BOOKS = collectibleBooks.length;
   const collectedBookIds = new Set();
@@ -45,12 +45,58 @@
   const middleMovableShelf = createMovableBookcase(480, 345, 50, 34, 13, [480, 650], 0, 0, 30, true);
   const lowerRightMovableShelf = createMovableBookcase(520, 438, 60, 50, 6, [520, 760], 3.5, 2.5, 42);
   const lowerLeftMovableShelf = createMovableBookcase(80, 445, 90, 43, 9, [80, 210], 6, 3, 36);
+  [middleMovableShelf, lowerLeftMovableShelf].forEach((shelf) => {
+    shelf.switchControlled = true;
+    shelf.switchTargetX = shelf.x;
+    shelf.switchMoving = false;
+  });
+  const leftPlatformRoutes = [
+    [{ x: 40, y: 368 }, { x: 160, y: 368 }],
+    [{ x: 160, y: 368 }, { x: 280, y: 344 }],
+  ];
+  const rightPlatformRoutes = [
+    [{ x: 790, y: 286 }, { x: 790, y: 200 }],
+    [{ x: 790, y: 200 }, { x: 790, y: 140 }],
+  ];
+  const leftMovingPlatform = createMovingPlatform(90, 14, leftPlatformRoutes[0], 2.5, 2.5, 78, 260);
+  const rightMovingPlatform = createMovingPlatform(50, 14, rightPlatformRoutes[0], 4, 2.5, 64, 240);
+  const puzzleSwitches = [
+    {
+      type: "switch",
+      id: "west-switch",
+      label: "WEST LEVER",
+      x: 330,
+      y: 454,
+      state: "idle",
+      requiredBookCount: 1,
+      requiredBookLabel: "Red Atlas",
+      shelf: lowerLeftMovableShelf,
+      shelfPositions: [80, 210],
+      platform: leftMovingPlatform,
+      platformRoutes: leftPlatformRoutes,
+    },
+    {
+      type: "switch",
+      id: "east-switch",
+      label: "EAST LEVER",
+      x: 640,
+      y: 454,
+      state: "idle",
+      requiredBookCount: 2,
+      requiredBookLabel: "Green Ledger",
+      shelf: middleMovableShelf,
+      shelfPositions: [480, 650],
+      platform: rightMovingPlatform,
+      platformRoutes: rightPlatformRoutes,
+    },
+  ];
   const interactiveElements = [
+    ...puzzleSwitches,
     { type: "platform", x: 110, y: 400, width: 150, height: 18 },
     { type: "platform", x: 390, y: 365, width: 80, height: 18 },
     { type: "platform", x: 875, y: 200, width: 50, height: 18 },
-    createMovingPlatform(90, 14, [{ x: 40, y: 368 }, { x: 160, y: 368 }], 2.5, 2.5, 78, 260),
-    createMovingPlatform(50, 14, [{ x: 790, y: 286 }, { x: 790, y: 200 }], 4, 2.5, 64, 240),
+    leftMovingPlatform,
+    rightMovingPlatform,
     createRotatingBookshelf(265, 345, 100, 46, 12, [0, Math.PI / 2], 3, 2.5, 1.25, 2.2),
     {
       type: "pathway",
@@ -169,6 +215,22 @@
       element.state = Math.abs(element.sourceShelf.x - element.activeShelfX) <= 8
         ? "active"
         : "inactive";
+    });
+  }
+
+  function updateSwitchControlledShelves(delta) {
+    const solids = getSolidObjects();
+    interactiveElements.forEach((shelf) => {
+      if (shelf.type !== "movableShelf" || !shelf.switchControlled || !shelf.switchMoving) return;
+      const distance = shelf.switchTargetX - shelf.x;
+      if (Math.abs(distance) < 0.5) {
+        shelf.x = shelf.switchTargetX;
+        shelf.switchMoving = false;
+        updatePathwayStates();
+        return;
+      }
+      const amount = Math.sign(distance) * Math.min(Math.abs(distance), shelf.autoSpeed * delta);
+      tryMoveShelfAutomatically(shelf, amount, solids);
     });
   }
 
@@ -405,7 +467,7 @@
   function updateAutomaticShelves(delta) {
     const solids = getSolidObjects();
     interactiveElements.forEach((shelf) => {
-      if (shelf.type !== "movableShelf" || shelf.manualOnly) return;
+      if (shelf.type !== "movableShelf" || shelf.manualOnly || shelf.switchControlled) return;
       if (!prepareScheduledMovement(shelf, "autoWait", "autoMoving", delta)) return;
 
       const targetX = shelf.autoPositions[shelf.autoTargetIndex];
@@ -696,9 +758,62 @@
     return collectibleBooks[collectedBookIds.size] || null;
   }
 
+  function getNearbySwitch() {
+    const playerCenterY = player.y + PLAYER_HEIGHT / 2;
+    return puzzleSwitches.find((element) => Math.hypot(element.x - player.x, element.y - playerCenterY) < 76) || null;
+  }
+
+  function isBookUnlocked(book) {
+    if (!book.requiredSwitchId) return true;
+    const requiredSwitch = puzzleSwitches.find((element) => element.id === book.requiredSwitchId);
+    return requiredSwitch
+      && requiredSwitch.state === "active"
+      && Math.abs(requiredSwitch.shelf.x - requiredSwitch.shelfPositions[1]) <= 8;
+  }
+
+  function setMovingPlatformRoute(platform, route) {
+    platform.route = route.map((point) => ({ ...point }));
+    let nearestIndex = 0;
+    let nearestDistance = Infinity;
+    platform.route.forEach((point, index) => {
+      const distance = Math.hypot(point.x - platform.x, point.y - platform.y);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearestIndex = index;
+      }
+    });
+    platform.routeIndex = nearestIndex;
+    platform.targetX = platform.route[nearestIndex].x;
+    platform.targetY = platform.route[nearestIndex].y;
+    platform.vx = 0;
+    platform.vy = 0;
+    platform.autoWait = 0;
+    platform.autoMoving = true;
+    platform.warningActive = false;
+    platform.warningTimer = 0;
+  }
+
+  function togglePuzzleSwitch(puzzleSwitch) {
+    if (collectedBookIds.size < puzzleSwitch.requiredBookCount) return false;
+    const active = puzzleSwitch.state !== "active";
+    const configurationIndex = active ? 1 : 0;
+    puzzleSwitch.state = active ? "active" : "idle";
+    puzzleSwitch.shelf.switchTargetX = puzzleSwitch.shelfPositions[configurationIndex];
+    puzzleSwitch.shelf.switchMoving = true;
+    puzzleSwitch.shelf.autoMoving = false;
+    puzzleSwitch.shelf.warningActive = false;
+    puzzleSwitch.shelf.warningTimer = 0;
+    setMovingPlatformRoute(
+      puzzleSwitch.platform,
+      puzzleSwitch.platformRoutes[configurationIndex]
+    );
+    return true;
+  }
+
   function collectNearbyBook() {
     const book = getNearbyCollectible();
     if (!book || book.collected || collectedBookIds.has(book.id)) return false;
+    if (!isBookUnlocked(book)) return false;
     if (book !== getNextRequiredBook()) {
       wrongBookId = book.id;
       wrongOrderFeedback = 1.4;
@@ -721,7 +836,14 @@
     if (state === "over" && timeLeft <= 0) return `Shift ended — recovered ${found}/${REQUIRED_BOOKS} target books.`;
     if (state === "over") return "Shift ended early. Restart to try again.";
     if (found === REQUIRED_BOOKS) return "All target books found — reach the exit.";
-    return `Collect ${getNextRequiredBook().label} next (${found}/${REQUIRED_BOOKS}).`;
+    const nextBook = getNextRequiredBook();
+    if (nextBook.requiredSwitchId && !isBookUnlocked(nextBook)) {
+      const requiredSwitch = puzzleSwitches.find((element) => element.id === nextBook.requiredSwitchId);
+      return requiredSwitch.state === "active"
+        ? `Wait for ${requiredSwitch.label} to align the shelf.`
+        : `Activate ${requiredSwitch.label} to reach ${nextBook.label}.`;
+    }
+    return `Collect ${nextBook.label} next (${found}/${REQUIRED_BOOKS}).`;
   }
 
   function getInteractionStatus() {
@@ -731,8 +853,26 @@
       return `Wrong order! Collect the ${getNextRequiredBook().label} first.`;
     }
 
+    const nearbySwitch = getNearbySwitch();
+    if (nearbySwitch) {
+      if (collectedBookIds.size < nearbySwitch.requiredBookCount) {
+        return `Find the ${nearbySwitch.requiredBookLabel} to unlock this lever.`;
+      }
+      return nearbySwitch.state === "active"
+        ? `Press E to deactivate the ${nearbySwitch.label}.`
+        : `Press E to activate the ${nearbySwitch.label}.`;
+    }
+
     const book = getNearbyCollectible();
-    if (book) return `Press E to collect the ${book.label}.`;
+    if (book) {
+      if (!isBookUnlocked(book)) {
+        const requiredSwitch = puzzleSwitches.find((element) => element.id === book.requiredSwitchId);
+        return requiredSwitch.state === "active"
+          ? `Wait for the ${requiredSwitch.label} shelf to align.`
+          : `Activate the ${requiredSwitch.label} to reach the ${book.label}.`;
+      }
+      return `Press E to collect the ${book.label}.`;
+    }
 
     const exitDistance = Math.abs(player.x - (exitDoor.x + exitDoor.width / 2));
     if (exitDistance < 78) {
@@ -744,6 +884,10 @@
       && Math.abs(player.x - (element.x + element.width / 2)) < element.width / 2 + PLAYER_WIDTH / 2 + 18
       && player.y < element.y + element.height
       && player.y + PLAYER_HEIGHT > element.y);
+    if (nearShelf && nearShelf.switchControlled) {
+      const controllingSwitch = puzzleSwitches.find((element) => element.shelf === nearShelf);
+      return `Use the ${controllingSwitch.label} to move this shelf.`;
+    }
     if (nearShelf && nearShelf.manualOnly) return "Push the middle shelf right to reach the rising platform.";
     if (nearShelf) return "Shelves move on a timer; walk into one to push it.";
     return "Move near a target book or the exit to interact.";
@@ -969,6 +1113,35 @@
           ctx.strokeRect(element.x + 1, element.y + 2, element.width - 2, element.height - 3);
           ctx.restore();
         }
+      } else if (element.type === "switch") {
+        const active = element.state === "active";
+        const locked = collectedBookIds.size < element.requiredBookCount;
+        ctx.fillStyle = "rgba(14, 9, 7, 0.4)";
+        ctx.fillRect(element.x - 15, element.y + 31, 30, 7);
+        ctx.fillStyle = "#573a27";
+        roundedRect(element.x - 12, element.y + 8, 24, 24, 4);
+        ctx.fill();
+        ctx.strokeStyle = locked ? "#786d5e" : active ? "#f0c66f" : "#aa8054";
+        ctx.lineWidth = 2;
+        roundedRect(element.x - 12, element.y + 8, 24, 24, 4);
+        ctx.stroke();
+        ctx.fillStyle = locked ? "#5d554b" : active ? "#d9a64e" : "#77583d";
+        ctx.beginPath();
+        ctx.arc(element.x, element.y + 22, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = locked ? "#81786c" : active ? "#ffe5a2" : "#c5a071";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(element.x, element.y + 22);
+        ctx.lineTo(element.x + (active ? 7 : -7), element.y + 12);
+        ctx.stroke();
+        ctx.fillStyle = "#f4dfb6";
+        ctx.font = "bold 8px Georgia, serif";
+        ctx.textAlign = "center";
+        ctx.fillText(element.label, element.x, element.y + 2);
+        ctx.fillStyle = locked ? "#978d80" : active ? "#ffe5a2" : "#c3a47e";
+        ctx.font = "bold 8px Georgia, serif";
+        ctx.fillText(locked ? "LOCKED" : active ? "ACTIVE" : "IDLE", element.x, element.y + 43);
       } else if (element.type === "platform" || element.type === "movingPlatform") {
         ctx.fillStyle = "rgba(14, 9, 7, 0.35)";
         ctx.fillRect(element.x + 7, element.y + element.height, element.width - 14, 11);
@@ -1223,13 +1396,18 @@
 
       const nearby = getNearbyCollectible() === book;
       if (nearby) {
+        const unlocked = isBookUnlocked(book);
         ctx.fillStyle = "rgba(35, 23, 18, 0.9)";
-        roundedRect(book.x - 42, book.y + bob - 39, 84, 19, 5);
+        roundedRect(book.x - (unlocked ? 42 : 58), book.y + bob - 39, unlocked ? 84 : 116, 19, 5);
         ctx.fill();
-        ctx.fillStyle = wrongOrder ? "#f07867" : "#f2d394";
+        ctx.fillStyle = wrongOrder ? "#f07867" : unlocked ? "#f2d394" : "#f07867";
         ctx.font = "bold 12px Georgia, serif";
         ctx.textAlign = "center";
-        ctx.fillText(wrongOrder ? "WRONG ORDER" : "E  •  COLLECT", book.x, book.y + bob - 25);
+        ctx.fillText(
+          wrongOrder ? "WRONG ORDER" : unlocked ? "E  •  COLLECT" : "SWITCH REQUIRED",
+          book.x,
+          book.y + bob - 25
+        );
       }
     });
   }
@@ -1587,7 +1765,7 @@
     ctx.fillText(prompt, WIDTH / 2, 374);
     ctx.fillStyle = "rgba(245, 223, 184, 0.66)";
     ctx.font = "14px Georgia, serif";
-    ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    PUSH SHELVES    E: COLLECT / EXIT", WIDTH / 2, 402);
+    ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    E: SWITCH / COLLECT / EXIT", WIDTH / 2, 402);
   }
 
   function draw() {
@@ -1604,7 +1782,7 @@
         [
           "Collect all three target books in the numbered HUD order.",
           "Red Atlas → Green Ledger → Golden Volume.",
-          "Move shelves to open pathways; press E near each book.",
+          "Use brass switches to move shelves and lifts.",
           "Ride moving platforms; keep clear of the rotating shelf.",
           "Dodge falling books, sliding carts, and shelf blockers.",
         ],
@@ -1641,6 +1819,12 @@
     collectibleBooks.forEach((book) => {
       book.collected = false;
     });
+    puzzleSwitches.forEach((puzzleSwitch) => {
+      puzzleSwitch.state = "idle";
+      puzzleSwitch.shelf.switchTargetX = puzzleSwitch.shelfPositions[0];
+      puzzleSwitch.shelf.switchMoving = false;
+      puzzleSwitch.platform.route = puzzleSwitch.platformRoutes[0].map((point) => ({ ...point }));
+    });
     exitDoor.locked = true;
     movingHazards.forEach((hazard) => {
       hazard.x = hazard.route[0];
@@ -1657,6 +1841,8 @@
         element.warningActive = false;
         element.warningTimer = 0;
         element.manualMoveReady = false;
+        element.switchTargetX = element.autoPositions[0];
+        element.switchMoving = false;
       } else if (element.type === "movingPlatform") {
         element.x = element.route[0].x;
         element.y = element.route[0].y;
@@ -1729,6 +1915,7 @@
     });
     updateManualShelfWarnings(delta);
     updateAutomaticShelves(delta);
+    updateSwitchControlledShelves(delta);
     updateMovingPlatforms(delta);
     updateRotatingBookshelves(delta);
     updateMovingHazards(delta);
@@ -1767,7 +1954,7 @@
       const bounds = playerAABB();
       if (!intersectsAABB(bounds, solid)) continue;
       if (solid.type === "movingHazard") takePlayerDamage();
-      if (solid.type === "movableShelf" && horizontalMove !== 0) {
+      if (solid.type === "movableShelf" && horizontalMove !== 0 && !solid.switchControlled) {
         if (solid.manualOnly && !solid.manualMoveReady) {
           if (!solid.warningActive) {
             solid.warningActive = true;
@@ -1950,7 +2137,12 @@
     keys.add(key);
     if ((key === "Enter" || key === " ") && state !== "playing") startGame();
     else if (!event.repeat && key === "e" && state === "playing") {
-      if (!collectNearbyBook() && player.onGround
+      const nearbySwitch = getNearbySwitch();
+      if (nearbySwitch) {
+        togglePuzzleSwitch(nearbySwitch);
+      } else if (getNearbyCollectible()) {
+        collectNearbyBook();
+      } else if (player.onGround
         && !exitDoor.locked
         && Math.abs(player.x - (exitDoor.x + exitDoor.width / 2)) < 78) {
         exitDoor.open = true;
