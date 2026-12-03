@@ -19,6 +19,15 @@
   const JUMP_RELEASE_MULTIPLIER = 0.45;
   const JUMP_VELOCITY = -650;
   const JUMP_KEYS = new Set(["ArrowUp", "w", " "]);
+  const GAME_STATES = Object.freeze({
+    INTRO: "INTRO",
+    PLAYING: "PLAYING",
+    PAUSED: "PAUSED",
+    BOOK_COLLECTED: "BOOK_COLLECTED",
+    LEVEL_COMPLETED: "LEVEL_COMPLETED",
+    GAME_OVER: "GAME_OVER",
+  });
+  const BOOK_COLLECTED_DURATION = 0.65;
   const ROUND_LENGTH = 60;
   const MOVE_WARNING_DURATION = 1.5;
 
@@ -127,13 +136,41 @@
   ];
   const exitDoor = interactiveElements.find((element) => element.type === "exit");
   const movingHazards = [
-    createMovingHazard("cart", 355, 466, 48, 34, [355, 460], 78, 210),
-    createMovingHazard("shelfBlocker", 700, 270, 42, 66, [700, 730], 42, 170),
+    {
+      ...createMovingHazard("cart", 355, 466, 48, 34, [355, 460], 78, 210),
+      patternRoutes: [
+        [355, 460],
+        [460, 355],
+        [370, 445, 400],
+        [445, 370, 430],
+      ],
+      pendingRoute: null,
+      warningActive: false,
+      warningTimer: 0,
+    },
+    {
+      ...createMovingHazard("shelfBlocker", 700, 285, 42, 60, [700, 730], 42, 170),
+      patternRoutes: [
+        [700, 730],
+        [730, 700],
+        [700, 718, 690],
+        [718, 690, 730],
+      ],
+      pendingRoute: null,
+      warningActive: false,
+      warningTimer: 0,
+    },
   ];
   const fallingBooks = [];
   const keys = new Set();
   const items = [];
-  let state = "title";
+  const particles = [];
+  const playerTrail = [];
+  let gameState = GAME_STATES.INTRO;
+  let stateTimer = 0;
+  let uiTransitionAlpha = 1;
+  let screenFlash = 0;
+  let trailEmissionTimer = 0;
   let score = 0;
   let lives = 3;
   let timeLeft = ROUND_LENGTH;
@@ -159,6 +196,88 @@
     invulnerabilityTime: 0,
     damageFlash: 0,
   };
+
+  function transitionTo(nextState, duration) {
+    if (gameState === nextState) return;
+    gameState = nextState;
+    stateTimer = duration || 0;
+    uiTransitionAlpha = 0;
+    if (nextState !== GAME_STATES.PLAYING) {
+      keys.clear();
+      pointerX = null;
+    }
+  }
+
+  function spawnParticles(x, y, count, colors, speed, life) {
+    for (let index = 0; index < count && particles.length < 120; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const velocity = speed * (0.35 + Math.random() * 0.65);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * velocity,
+        vy: Math.sin(angle) * velocity - speed * 0.2,
+        life: life * (0.65 + Math.random() * 0.35),
+        maxLife: life,
+        size: 2 + Math.random() * 3,
+        color: colors[Math.floor(Math.random() * colors.length)],
+      });
+    }
+  }
+
+  function updateParticles(delta) {
+    for (let index = particles.length - 1; index >= 0; index -= 1) {
+      const particle = particles[index];
+      particle.life -= delta;
+      if (particle.life <= 0) {
+        particles.splice(index, 1);
+        continue;
+      }
+      particle.x += particle.vx * delta;
+      particle.y += particle.vy * delta;
+      particle.vy += 360 * delta;
+      particle.vx *= Math.max(0, 1 - delta * 1.4);
+    }
+  }
+
+  function updatePlayerTrail(delta) {
+    trailEmissionTimer = Math.max(0, trailEmissionTimer - delta);
+    for (let index = playerTrail.length - 1; index >= 0; index -= 1) {
+      playerTrail[index].life -= delta;
+      if (playerTrail[index].life <= 0) playerTrail.splice(index, 1);
+    }
+    if (gameState !== GAME_STATES.PLAYING
+      || trailEmissionTimer > 0
+      || (Math.abs(player.vx) < 120 && Math.abs(player.vy) < 280)) return;
+    playerTrail.push({
+      x: player.x - player.vx * 0.035,
+      y: player.y + PLAYER_HEIGHT * 0.55 - player.vy * 0.035,
+      life: 0.22,
+      maxLife: 0.22,
+      size: 2 + Math.min(3, Math.abs(player.vx) / 120),
+    });
+    if (playerTrail.length > 28) playerTrail.shift();
+    trailEmissionTimer = 0.045;
+  }
+
+  function drawEffects() {
+    ctx.save();
+    playerTrail.forEach((trail) => {
+      ctx.globalAlpha = Math.max(0, trail.life / trail.maxLife) * 0.24;
+      ctx.fillStyle = "#9bcbb7";
+      ctx.beginPath();
+      ctx.ellipse(trail.x, trail.y, trail.size * 1.8, trail.size, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    particles.forEach((particle) => {
+      ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife);
+      ctx.fillStyle = particle.color;
+      ctx.beginPath();
+      ctx.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+  }
 
   function roundedRect(x, y, width, height, radius) {
     ctx.beginPath();
@@ -227,6 +346,7 @@
         shelf.x = shelf.switchTargetX;
         shelf.switchMoving = false;
         updatePathwayStates();
+        scheduleHazardPattern();
         return;
       }
       const amount = Math.sign(distance) * Math.min(Math.abs(distance), shelf.autoSpeed * delta);
@@ -668,16 +788,39 @@
   }
 
   function takePlayerDamage() {
-    if (player.invulnerabilityTime > 0 || state !== "playing") return false;
+    if (player.invulnerabilityTime > 0 || gameState !== GAME_STATES.PLAYING) return false;
     lives = Math.max(0, lives - 1);
     player.invulnerabilityTime = 1.15;
     player.damageFlash = 0.65;
+    screenFlash = Math.max(screenFlash, 0.28);
+    spawnParticles(player.x, player.y + PLAYER_HEIGHT / 2, 12, ["#f07867", "#d46d58", "#f4dfb6"], 150, 0.42);
     return true;
   }
 
   function updateMovingHazards(delta) {
     const solids = getSolidObjects();
     movingHazards.forEach((hazard) => {
+      if (hazard.warningActive) {
+        hazard.warningTimer = Math.max(0, hazard.warningTimer - delta);
+        if (hazard.warningTimer > 0) return;
+        hazard.route = hazard.pendingRoute;
+        hazard.pendingRoute = null;
+        let nearestIndex = 0;
+        let nearestDistance = Infinity;
+        hazard.route.forEach((position, index) => {
+          const distance = Math.abs(position - hazard.x);
+          if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearestIndex = index;
+          }
+        });
+        hazard.targetIndex = nearestIndex;
+        hazard.targetX = hazard.route[nearestIndex];
+        hazard.vx = 0;
+        hazard.warningActive = false;
+        return;
+      }
+
       const targetX = hazard.route[hazard.targetIndex];
       hazard.targetX = targetX;
       const next = advancePlatformAxis(
@@ -747,7 +890,7 @@
   }
 
   function getNearbyCollectible() {
-    if (state !== "playing") return null;
+    if (gameState !== GAME_STATES.PLAYING) return null;
     const playerCenterY = player.y + PLAYER_HEIGHT / 2;
     return collectibleBooks.find((book) => !book.collected
       && !collectedBookIds.has(book.id)
@@ -760,7 +903,7 @@
 
   function getNearbySwitch() {
     const playerCenterY = player.y + PLAYER_HEIGHT / 2;
-    return puzzleSwitches.find((element) => Math.hypot(element.x - player.x, element.y - playerCenterY) < 76) || null;
+    return puzzleSwitches.find((element) => Math.hypot(element.x - player.x, element.y - playerCenterY) < 64) || null;
   }
 
   function isBookUnlocked(book) {
@@ -810,6 +953,18 @@
     return true;
   }
 
+  function scheduleHazardPattern() {
+    const patternIndex = puzzleSwitches.reduce(
+      (pattern, puzzleSwitch, index) => pattern | (puzzleSwitch.state === "active" ? 1 << index : 0),
+      0
+    );
+    movingHazards.forEach((hazard) => {
+      hazard.pendingRoute = hazard.patternRoutes[patternIndex].slice();
+      hazard.warningActive = true;
+      hazard.warningTimer = 0.9;
+    });
+  }
+
   function collectNearbyBook() {
     const book = getNearbyCollectible();
     if (!book || book.collected || collectedBookIds.has(book.id)) return false;
@@ -825,16 +980,20 @@
     book.collected = true;
     collectedBookIds.add(book.id);
     score += 1;
+    spawnParticles(book.x, book.y, 22, [book.color, "#d4a348", "#f4dfb6"], 190, 0.7);
     if (collectedBookIds.size === REQUIRED_BOOKS) exitDoor.locked = false;
+    transitionTo(GAME_STATES.BOOK_COLLECTED, BOOK_COLLECTED_DURATION);
     return true;
   }
 
   function getCurrentObjective() {
     const found = collectedBookIds.size;
-    if (state === "title") return "Start the shift and recover the target books.";
-    if (state === "over" && leftThroughExit) return `Exit reached with ${found}/${REQUIRED_BOOKS} target books.`;
-    if (state === "over" && timeLeft <= 0) return `Shift ended — recovered ${found}/${REQUIRED_BOOKS} target books.`;
-    if (state === "over") return "Shift ended early. Restart to try again.";
+    if (gameState === GAME_STATES.INTRO) return "Start the shift and recover the target books.";
+    if (gameState === GAME_STATES.PAUSED) return "Shift paused.";
+    if (gameState === GAME_STATES.BOOK_COLLECTED) return `Book secured (${found}/${REQUIRED_BOOKS}).`;
+    if (gameState === GAME_STATES.LEVEL_COMPLETED) return `Exit reached with ${found}/${REQUIRED_BOOKS} target books.`;
+    if (gameState === GAME_STATES.GAME_OVER && timeLeft <= 0) return `Shift ended — recovered ${found}/${REQUIRED_BOOKS} target books.`;
+    if (gameState === GAME_STATES.GAME_OVER) return "Shift ended early. Restart to try again.";
     if (found === REQUIRED_BOOKS) return "All target books found — reach the exit.";
     const nextBook = getNextRequiredBook();
     if (nextBook.requiredSwitchId && !isBookUnlocked(nextBook)) {
@@ -847,8 +1006,11 @@
   }
 
   function getInteractionStatus() {
-    if (state === "title") return "Press ENTER or click to begin.";
-    if (state === "over") return "Press ENTER or click to restart.";
+    if (gameState === GAME_STATES.INTRO) return "Press ENTER or click to begin.";
+    if (gameState === GAME_STATES.PAUSED) return "Press P or ESC to resume.";
+    if (gameState === GAME_STATES.BOOK_COLLECTED) return "Target book secured.";
+    if (gameState === GAME_STATES.LEVEL_COMPLETED) return "Press ENTER or click to play again.";
+    if (gameState === GAME_STATES.GAME_OVER) return "Press ENTER or click to try again.";
     if (wrongOrderFeedback > 0) {
       return `Wrong order! Collect the ${getNextRequiredBook().label} first.`;
     }
@@ -1116,32 +1278,33 @@
       } else if (element.type === "switch") {
         const active = element.state === "active";
         const locked = collectedBookIds.size < element.requiredBookCount;
+        const switchX = element.x + 24;
         ctx.fillStyle = "rgba(14, 9, 7, 0.4)";
-        ctx.fillRect(element.x - 15, element.y + 31, 30, 7);
+        ctx.fillRect(switchX - 15, element.y + 31, 30, 7);
         ctx.fillStyle = "#573a27";
-        roundedRect(element.x - 12, element.y + 8, 24, 24, 4);
+        roundedRect(switchX - 12, element.y + 8, 24, 24, 4);
         ctx.fill();
         ctx.strokeStyle = locked ? "#786d5e" : active ? "#f0c66f" : "#aa8054";
         ctx.lineWidth = 2;
-        roundedRect(element.x - 12, element.y + 8, 24, 24, 4);
+        roundedRect(switchX - 12, element.y + 8, 24, 24, 4);
         ctx.stroke();
         ctx.fillStyle = locked ? "#5d554b" : active ? "#d9a64e" : "#77583d";
         ctx.beginPath();
-        ctx.arc(element.x, element.y + 22, 4, 0, Math.PI * 2);
+        ctx.arc(switchX, element.y + 22, 4, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = locked ? "#81786c" : active ? "#ffe5a2" : "#c5a071";
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(element.x, element.y + 22);
-        ctx.lineTo(element.x + (active ? 7 : -7), element.y + 12);
+        ctx.moveTo(switchX, element.y + 22);
+        ctx.lineTo(switchX + (active ? 7 : -7), element.y + 12);
         ctx.stroke();
         ctx.fillStyle = "#f4dfb6";
         ctx.font = "bold 8px Georgia, serif";
         ctx.textAlign = "center";
-        ctx.fillText(element.label, element.x, element.y + 2);
+        ctx.fillText(element.label, switchX, element.y + 2);
         ctx.fillStyle = locked ? "#978d80" : active ? "#ffe5a2" : "#c3a47e";
         ctx.font = "bold 8px Georgia, serif";
-        ctx.fillText(locked ? "LOCKED" : active ? "ACTIVE" : "IDLE", element.x, element.y + 43);
+        ctx.fillText(locked ? "LOCKED" : active ? "ACTIVE" : "IDLE", switchX, element.y + 43);
       } else if (element.type === "platform" || element.type === "movingPlatform") {
         ctx.fillStyle = "rgba(14, 9, 7, 0.35)";
         ctx.fillRect(element.x + 7, element.y + element.height, element.width - 14, 11);
@@ -1200,7 +1363,7 @@
     });
 
     const canExit = !getNearbyCollectible()
-      && state === "playing"
+      && gameState === GAME_STATES.PLAYING
       && player.onGround
       && Math.abs(player.x - (exitDoor.x + exitDoor.width / 2)) < 78;
     if (canExit) {
@@ -1331,6 +1494,37 @@
 
   function drawMovingHazards() {
     movingHazards.forEach((hazard) => {
+      if (hazard.warningActive) {
+        const pulse = 0.55 + 0.45 * Math.sin(elapsed * 18);
+        const route = hazard.pendingRoute;
+        let target = route[0];
+        route.forEach((position) => {
+          if (Math.abs(position - hazard.x) < Math.abs(target - hazard.x)) target = position;
+        });
+        if (Math.abs(target - hazard.x) < 1) {
+          target = route.find((position) => Math.abs(position - hazard.x) >= 1) || target + 1;
+        }
+        ctx.save();
+        ctx.globalAlpha = pulse;
+        ctx.strokeStyle = "#ffd46e";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(hazard.x - 4, hazard.y - 4, hazard.width + 8, hazard.height + 8);
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#ffe4a0";
+        ctx.font = "bold 9px Georgia, serif";
+        ctx.textAlign = "center";
+        ctx.fillText(`ROUTE SHIFT ${Math.ceil(hazard.warningTimer)}`, hazard.x + hazard.width / 2, hazard.y - 10);
+        drawWarningArrow(
+          hazard.x + hazard.width / 2,
+          hazard.y - 2,
+          hazard.x + hazard.width / 2 + Math.sign(target - hazard.x) * 28,
+          hazard.y - 2,
+          pulse
+        );
+        ctx.restore();
+      }
+
       if (hazard.kind === "cart") {
         ctx.fillStyle = "rgba(14, 9, 7, 0.4)";
         ctx.fillRect(hazard.x + 3, hazard.y + hazard.height, hazard.width + 4, 5);
@@ -1377,8 +1571,14 @@
     collectibleBooks.forEach((book) => {
       if (book.collected || collectedBookIds.has(book.id)) return;
       const bob = Math.sin(elapsed * 3 + book.phase) * 3;
+      const glow = 0.5 + 0.5 * Math.sin(elapsed * 4 + book.phase);
       const wrongOrder = wrongOrderFeedback > 0 && wrongBookId === book.id;
-      ctx.fillStyle = wrongOrder ? "rgba(238, 92, 75, 0.28)" : "rgba(246, 202, 120, 0.12)";
+      ctx.save();
+      ctx.shadowColor = wrongOrder ? "#f07867" : book.color;
+      ctx.shadowBlur = 10 + glow * 13;
+      ctx.fillStyle = wrongOrder
+        ? "rgba(238, 92, 75, 0.28)"
+        : `rgba(246, 202, 120, ${0.08 + glow * 0.12})`;
       ctx.beginPath();
       ctx.ellipse(book.x, book.y + bob, 22, 23, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -1387,12 +1587,17 @@
         ctx.lineWidth = 2;
         ctx.stroke();
       }
+      ctx.restore();
+      ctx.save();
+      ctx.shadowColor = book.color;
+      ctx.shadowBlur = 8 + glow * 10;
       drawBook({
         x: book.x,
         y: book.y + bob,
         rotation: Math.sin(elapsed * 2 + book.phase) * 0.06,
         color: book.color,
       });
+      ctx.restore();
 
       const nearby = getNearbyCollectible() === book;
       if (nearby) {
