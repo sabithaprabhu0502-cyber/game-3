@@ -17,6 +17,13 @@
   const ROUND_LENGTH = 60;
 
   const bookColors = ["#b44b39", "#d4a348", "#496e64", "#405c7b", "#8d5b79"];
+  const collectibleBooks = [
+    { id: "red-atlas", x: 185, y: 382, color: "#b44b39", phase: 0, collected: false },
+    { id: "green-folio", x: 455, y: 347, color: "#496e64", phase: 1.6, collected: false },
+    { id: "blue-ledger", x: 690, y: 458, color: "#405c7b", phase: 2.8, collected: false },
+    { id: "golden-volume", x: 825, y: 292, color: "#d4a348", phase: 4.2, collected: false },
+  ];
+  const collectedBookIds = new Set();
   const decorativeElements = [
     { type: "wall" },
     createBookcase(28, 54, 904, 2, 52, 1),
@@ -34,7 +41,7 @@
     { type: "platform", x: 390, y: 365, width: 130, height: 18 },
     { type: "platform", x: 810, y: 310, width: 30, height: 18 },
     createMovableBookcase(520, 438, 60, 50, 6),
-    createMovableBookcase(190, 445, 90, 43, 9),
+    createMovableBookcase(80, 445, 90, 43, 9),
     { type: "obstacle", x: 300, y: 476, width: 42, height: 24 },
     { type: "obstacle", x: 840, y: 472, width: 46, height: 28 },
     { type: "exit", x: 846, y: 278, width: 74, height: 142, open: false },
@@ -164,6 +171,23 @@
     const blocked = solids.some((other) => other !== shelf && intersectsAABB(proposedBounds, other));
     if (blocked) return false;
     shelf.x = nextX;
+    return true;
+  }
+
+  function getNearbyCollectible() {
+    if (state !== "playing") return null;
+    const playerCenterY = player.y + PLAYER_HEIGHT / 2;
+    return collectibleBooks.find((book) => !book.collected
+      && !collectedBookIds.has(book.id)
+      && Math.hypot(book.x - player.x, book.y - playerCenterY) < 60) || null;
+  }
+
+  function collectNearbyBook() {
+    const book = getNearbyCollectible();
+    if (!book || book.collected || collectedBookIds.has(book.id)) return false;
+    book.collected = true;
+    collectedBookIds.add(book.id);
+    score += 1;
     return true;
   }
 
@@ -403,7 +427,8 @@
       }
     });
 
-    const canExit = state === "playing"
+    const canExit = !getNearbyCollectible()
+      && state === "playing"
       && player.onGround
       && Math.abs(player.x - (exitDoor.x + exitDoor.width / 2)) < 78;
     if (canExit) {
@@ -415,6 +440,34 @@
       ctx.textAlign = "center";
       ctx.fillText("E  •  EXIT", exitDoor.x + exitDoor.width / 2, exitDoor.y - 13);
     }
+  }
+
+  function drawCollectibleBooks() {
+    collectibleBooks.forEach((book) => {
+      if (book.collected || collectedBookIds.has(book.id)) return;
+      const bob = Math.sin(elapsed * 3 + book.phase) * 3;
+      ctx.fillStyle = "rgba(246, 202, 120, 0.12)";
+      ctx.beginPath();
+      ctx.ellipse(book.x, book.y + bob, 22, 23, 0, 0, Math.PI * 2);
+      ctx.fill();
+      drawBook({
+        x: book.x,
+        y: book.y + bob,
+        rotation: Math.sin(elapsed * 2 + book.phase) * 0.06,
+        color: book.color,
+      });
+
+      const nearby = getNearbyCollectible() === book;
+      if (nearby) {
+        ctx.fillStyle = "rgba(35, 23, 18, 0.9)";
+        roundedRect(book.x - 42, book.y + bob - 39, 84, 19, 5);
+        ctx.fill();
+        ctx.fillStyle = "#f2d394";
+        ctx.font = "bold 12px Georgia, serif";
+        ctx.textAlign = "center";
+        ctx.fillText("E  •  COLLECT", book.x, book.y + bob - 25);
+      }
+    });
   }
 
   function drawExitDoor(door) {
@@ -639,6 +692,14 @@
     ctx.textAlign = "left";
     ctx.fillText(`BOOKS: ${score}`, 43, 46);
 
+    ctx.fillStyle = "rgba(28, 20, 17, 0.78)";
+    roundedRect(291, 19, 116, 40, 10);
+    ctx.fill();
+    ctx.fillStyle = "#f2d394";
+    ctx.font = "bold 14px Georgia, serif";
+    ctx.textAlign = "center";
+    ctx.fillText(`FOUND ${collectedBookIds.size}/${collectibleBooks.length}`, 349, 44);
+
     ctx.textAlign = "center";
     ctx.fillStyle = "#f4dfb6";
     ctx.font = "bold 18px Georgia, serif";
@@ -692,12 +753,13 @@
     ctx.fillText(prompt, WIDTH / 2, 374);
     ctx.fillStyle = "rgba(245, 223, 184, 0.66)";
     ctx.font = "14px Georgia, serif";
-    ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    PUSH SHELVES    EXIT: E", WIDTH / 2, 402);
+    ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    PUSH SHELVES    E: COLLECT / EXIT", WIDTH / 2, 402);
   }
 
   function draw() {
     drawBackground();
     drawInteractiveElements();
+    drawCollectibleBooks();
     items.forEach((item) => item.type === "book" ? drawBook(item) : drawInk(item));
     drawPlayer();
     drawHud();
@@ -705,7 +767,7 @@
     if (state === "title") {
       drawOverlay(
         "Night Shift",
-        ["The shelves are restless tonight.", "Catch books, dodge ink, and push shelf sections.", "Reach the exit or finish your 60-second shift."],
+        ["The shelves are restless tonight.", "Find the colored target books and press E nearby.", "Push shelves to reach higher platforms or head for the exit."],
         "CLICK OR PRESS ENTER TO BEGIN"
       );
     } else if (state === "over") {
@@ -728,6 +790,10 @@
     spawnClock = 0.55;
     elapsed = 0;
     items.length = 0;
+    collectedBookIds.clear();
+    collectibleBooks.forEach((book) => {
+      book.collected = false;
+    });
     player.x = WIDTH / 2;
     player.y = GROUND_Y - PLAYER_HEIGHT;
     player.vx = 0;
@@ -936,12 +1002,14 @@
     if (["ArrowLeft", "ArrowRight", "a", "d"].includes(key)) pointerX = null;
     keys.add(key);
     if ((key === "Enter" || key === " ") && state !== "playing") startGame();
-    else if (!event.repeat && key === "e" && state === "playing" && player.onGround
-      && Math.abs(player.x - (exitDoor.x + exitDoor.width / 2)) < 78) {
-      exitDoor.open = true;
-      leftThroughExit = true;
-      state = "over";
-      keys.clear();
+    else if (!event.repeat && key === "e" && state === "playing") {
+      if (!collectNearbyBook() && player.onGround
+        && Math.abs(player.x - (exitDoor.x + exitDoor.width / 2)) < 78) {
+        exitDoor.open = true;
+        leftThroughExit = true;
+        state = "over";
+        keys.clear();
+      }
     } else if (!event.repeat && state === "playing" && ["ArrowUp", "w", " "].includes(key) && player.onGround) {
       player.vy = JUMP_VELOCITY;
       player.onGround = false;
