@@ -162,6 +162,8 @@
     ctx.fill();
 
     const step = player.state === "walking" ? Math.sin(player.animTime * 13) * 6 : 0;
+    const footY = player.state === "falling" ? 66 : 73;
+    const footSpread = player.state === "falling" ? 17 : 10;
     const idleBob = player.state === "idle" ? Math.sin(player.animTime * 2.8) * 1.5 : 0;
     const armSwing = player.state === "walking" ? Math.sin(player.animTime * 13) * 5 : 0;
     const armLift = player.state === "jumping" ? -12 : player.state === "falling" ? -2 : 0;
@@ -193,10 +195,10 @@
     ctx.lineWidth = 6;
     ctx.strokeStyle = "#b17b4d";
     ctx.beginPath();
-    ctx.moveTo(-10 + step, 73);
-    ctx.lineTo(-3 + step, 73);
-    ctx.moveTo(10 - step, 73);
-    ctx.lineTo(17 - step, 73);
+    ctx.moveTo(-footSpread + step, footY);
+    ctx.lineTo(-footSpread + 7 + step, footY);
+    ctx.moveTo(footSpread - step, footY);
+    ctx.lineTo(footSpread + 7 - step, footY);
     ctx.stroke();
 
     ctx.fillStyle = "#496e64";
