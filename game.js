@@ -15,6 +15,7 @@
   const GRAVITY = 1500;
   const JUMP_VELOCITY = -650;
   const ROUND_LENGTH = 60;
+  const MOVE_WARNING_DURATION = 1.5;
 
   const bookColors = ["#b44b39", "#d4a348", "#496e64", "#405c7b", "#8d5b79"];
   const collectibleBooks = [
@@ -181,6 +182,8 @@
       autoInterval: interval,
       autoSpeed: speed,
       autoMoving: false,
+      warningActive: false,
+      warningTimer: 0,
     };
   }
 
@@ -228,6 +231,8 @@
       autoSpeed: speed,
       autoAcceleration: acceleration,
       autoMoving: false,
+      warningActive: false,
+      warningTimer: 0,
       oneWayTop: true,
       noHorizontal: true,
     };
@@ -270,6 +275,8 @@
       rotationSpeed: speed,
       rotationAcceleration: acceleration,
       rotating: false,
+      warningActive: false,
+      warningTimer: 0,
     };
   }
 
@@ -334,11 +341,7 @@
     const solids = getSolidObjects();
     interactiveElements.forEach((shelf) => {
       if (shelf.type !== "movableShelf") return;
-      if (!shelf.autoMoving) {
-        shelf.autoWait -= delta;
-        if (shelf.autoWait > 0) return;
-        shelf.autoMoving = true;
-      }
+      if (!prepareScheduledMovement(shelf, "autoWait", "autoMoving", delta)) return;
 
       const targetX = shelf.autoPositions[shelf.autoTargetIndex];
       const distance = targetX - shelf.x;
@@ -347,6 +350,8 @@
         shelf.autoMoving = false;
         shelf.autoTargetIndex = (shelf.autoTargetIndex + 1) % shelf.autoPositions.length;
         shelf.autoWait = shelf.autoInterval;
+        shelf.warningActive = false;
+        shelf.warningTimer = 0;
         return;
       }
 
@@ -354,8 +359,30 @@
       if (!tryMoveShelfAutomatically(shelf, amount, solids)) {
         shelf.autoMoving = false;
         shelf.autoWait = 0.25;
+        shelf.warningActive = false;
+        shelf.warningTimer = 0;
       }
     });
+  }
+
+  function prepareScheduledMovement(mover, waitKey, movingKey, delta) {
+    if (mover[movingKey]) return true;
+    if (mover[waitKey] > 0) {
+      mover[waitKey] = Math.max(0, mover[waitKey] - delta);
+      if (mover[waitKey] > 0) return false;
+    }
+
+    if (!mover.warningActive) {
+      mover.warningActive = true;
+      mover.warningTimer = MOVE_WARNING_DURATION;
+      return false;
+    }
+    mover.warningTimer = Math.max(0, mover.warningTimer - delta);
+    if (mover.warningTimer > 0) return false;
+
+    mover.warningActive = false;
+    mover[movingKey] = true;
+    return true;
   }
 
   function advancePlatformAxis(position, target, velocity, speed, acceleration, delta, tolerance) {
@@ -381,11 +408,7 @@
     const solids = getSolidObjects();
     interactiveElements.forEach((shelf) => {
       if (shelf.type !== "rotatingShelf") return;
-      if (!shelf.rotating) {
-        shelf.rotationWait -= delta;
-        if (shelf.rotationWait > 0) return;
-        shelf.rotating = true;
-      }
+      if (!prepareScheduledMovement(shelf, "rotationWait", "rotating", delta)) return;
 
       const next = advancePlatformAxis(
         shelf.angle,
@@ -413,6 +436,8 @@
         shelf.targetAngle = shelf.orientations[shelf.targetOrientationIndex];
         shelf.rotating = false;
         shelf.rotationWait = shelf.rotationInterval;
+        shelf.warningActive = false;
+        shelf.warningTimer = 0;
       }
     });
   }
@@ -457,11 +482,7 @@
     const solids = getSolidObjects();
     interactiveElements.forEach((platform) => {
       if (platform.type !== "movingPlatform") return;
-      if (!platform.autoMoving) {
-        platform.autoWait -= delta;
-        if (platform.autoWait > 0) return;
-        platform.autoMoving = true;
-      }
+      if (!prepareScheduledMovement(platform, "autoWait", "autoMoving", delta)) return;
 
       const target = platform.route[platform.routeIndex];
       platform.targetX = target.x;
@@ -488,6 +509,8 @@
         platform.vy = 0;
         platform.autoMoving = false;
         platform.autoWait = 0.25;
+        platform.warningActive = false;
+        platform.warningTimer = 0;
         return;
       }
       platform.vx = nextX.velocity;
@@ -496,7 +519,11 @@
       if (platform.x === platform.targetX && platform.y === platform.targetY) {
         platform.autoMoving = false;
         platform.routeIndex = (platform.routeIndex + 1) % platform.route.length;
+        platform.targetX = platform.route[platform.routeIndex].x;
+        platform.targetY = platform.route[platform.routeIndex].y;
         platform.autoWait = platform.autoInterval;
+        platform.warningActive = false;
+        platform.warningTimer = 0;
       }
     });
   }
@@ -883,6 +910,10 @@
       }
     });
 
+    interactiveElements.forEach((element) => {
+      if (element.warningActive) drawMovementWarning(element);
+    });
+
     const canExit = !getNearbyCollectible()
       && state === "playing"
       && player.onGround
@@ -900,6 +931,117 @@
         exitDoor.y - 13
       );
     }
+  }
+
+  function drawWarningArrow(x1, y1, x2, y2, alpha) {
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const headLength = 8;
+    ctx.strokeStyle = `rgba(255, 215, 112, ${alpha})`;
+    ctx.fillStyle = `rgba(255, 215, 112, ${alpha})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(
+      x2 - headLength * Math.cos(angle - Math.PI / 6),
+      y2 - headLength * Math.sin(angle - Math.PI / 6)
+    );
+    ctx.lineTo(
+      x2 - headLength * Math.cos(angle + Math.PI / 6),
+      y2 - headLength * Math.sin(angle + Math.PI / 6)
+    );
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawMovementWarning(element) {
+    const bounds = element.type === "rotatingShelf"
+      ? getRotatingShelfBounds(element)
+      : element;
+    const centerX = bounds.x + bounds.width / 2;
+    const centerY = bounds.y + bounds.height / 2;
+    const pulse = 0.5 + 0.5 * Math.sin(elapsed * 18);
+    const alpha = pulse > 0.5 ? 0.98 : 0.28;
+    const targetX = element.type === "movableShelf"
+      ? element.autoPositions[element.autoTargetIndex]
+      : element.targetX;
+    const targetY = element.type === "movingPlatform" ? element.targetY : element.y;
+    const targetBounds = element.type === "rotatingShelf"
+      ? getRotatingShelfBounds(element, element.targetAngle)
+      : {
+        x: targetX,
+        y: targetY,
+        width: element.width,
+        height: element.height,
+      };
+
+    ctx.save();
+    ctx.strokeStyle = `rgba(255, 211, 96, ${alpha})`;
+    ctx.lineWidth = 2 + pulse * 2;
+    ctx.setLineDash([7, 4]);
+    ctx.strokeRect(bounds.x - 5, bounds.y - 5, bounds.width + 10, bounds.height + 10);
+    ctx.strokeStyle = "rgba(255, 211, 96, 0.38)";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([3, 5]);
+    ctx.strokeRect(targetBounds.x, targetBounds.y, targetBounds.width, targetBounds.height);
+    ctx.setLineDash([]);
+
+    if (element.type === "rotatingShelf") {
+      const direction = Math.sign(element.targetAngle - element.angle) || 1;
+      const radius = Math.max(bounds.width, bounds.height) / 2 + 14;
+      const startAngle = -Math.PI / 2;
+      const endAngle = startAngle + direction * 1.65;
+      ctx.strokeStyle = `rgba(255, 211, 96, ${alpha})`;
+      ctx.lineWidth = 2 + pulse * 2;
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, radius, startAngle, endAngle, direction < 0);
+      ctx.stroke();
+      const tipX = centerX + Math.cos(endAngle) * radius;
+      const tipY = centerY + Math.sin(endAngle) * radius;
+      const tangentAngle = endAngle + direction * Math.PI / 2;
+      drawWarningArrow(
+        tipX - Math.cos(tangentAngle) * 11,
+        tipY - Math.sin(tangentAngle) * 11,
+        tipX,
+        tipY,
+        alpha
+      );
+    } else {
+      const directionX = Math.sign(targetX - element.x);
+      const directionY = Math.sign(targetY - element.y);
+      if (directionX !== 0) {
+        drawWarningArrow(
+          centerX - directionX * 16,
+          bounds.y - 8,
+          centerX + directionX * 16,
+          bounds.y - 8,
+          alpha
+        );
+      }
+      if (directionY !== 0) {
+        drawWarningArrow(
+          bounds.x - 17,
+          centerY - directionY * 16,
+          bounds.x - 17,
+          centerY + directionY * 16,
+          alpha
+        );
+      }
+    }
+
+    const label = element.type === "rotatingShelf" ? "TURN IN " : "MOVE IN ";
+    const countdown = Math.max(1, Math.ceil(element.warningTimer));
+    ctx.fillStyle = "rgba(35, 23, 18, 0.94)";
+    roundedRect(centerX - 40, bounds.y - 31, 80, 21, 5);
+    ctx.fill();
+    ctx.fillStyle = `rgba(255, 225, 160, ${alpha})`;
+    ctx.font = "bold 11px Georgia, serif";
+    ctx.textAlign = "center";
+    ctx.fillText(`${label}${countdown}`, centerX, bounds.y - 17);
+    ctx.restore();
   }
 
   function drawMovingHazards() {
@@ -1391,6 +1533,8 @@
         element.autoTargetIndex = 1;
         element.autoWait = element.autoInitialDelay;
         element.autoMoving = false;
+        element.warningActive = false;
+        element.warningTimer = 0;
       } else if (element.type === "movingPlatform") {
         element.x = element.route[0].x;
         element.y = element.route[0].y;
@@ -1401,6 +1545,8 @@
         element.vy = 0;
         element.autoWait = element.autoInitialDelay;
         element.autoMoving = false;
+        element.warningActive = false;
+        element.warningTimer = 0;
       } else if (element.type === "rotatingShelf") {
         element.angle = element.orientations[0];
         element.orientationIndex = 0;
@@ -1409,6 +1555,8 @@
         element.angularVelocity = 0;
         element.rotationWait = element.rotationInitialDelay;
         element.rotating = false;
+        element.warningActive = false;
+        element.warningTimer = 0;
       }
     });
     player.x = WIDTH / 2;
@@ -1488,6 +1636,8 @@
         && tryMoveShelf(solid, horizontalMove, solids)) {
         solid.autoMoving = false;
         solid.autoWait = solid.autoInterval;
+        solid.warningActive = false;
+        solid.warningTimer = 0;
         continue;
       }
       if (player.vx > 0) player.x = solid.x - halfWidth;
