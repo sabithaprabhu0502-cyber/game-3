@@ -13,10 +13,29 @@
   const MAX_RUN_SPEED = 300;
   const FRICTION = 2100;
   const GRAVITY = 1500;
-  const JUMP_VELOCITY = -560;
+  const JUMP_VELOCITY = -650;
   const ROUND_LENGTH = 60;
 
   const bookColors = ["#b44b39", "#d4a348", "#496e64", "#405c7b", "#8d5b79"];
+  const decorativeElements = [
+    { type: "wall" },
+    createBookcase(28, 54, 904, 2, 52, 1),
+    createBookcase(35, 198, 770, 2, 52, 4),
+    createBookcase(815, 198, 110, 1, 52, 7),
+    { type: "clock", x: 480, y: 33, radius: 22 },
+    { type: "portrait", x: 76, y: 267, width: 68, height: 83 },
+    { type: "wallLamp", x: 789, y: 256 },
+    { type: "ladder", x: 754, y: 116, height: 169 },
+    { type: "floorTiles" },
+    { type: "rug", x: 280, y: 452, width: 400, height: 68 },
+  ];
+  const interactiveElements = [
+    { type: "platform", x: 132, y: 400, width: 196, height: 18 },
+    { type: "platform", x: 374, y: 365, width: 184, height: 18 },
+    { type: "platform", x: 624, y: 400, width: 180, height: 18 },
+    { type: "exit", x: 846, y: 278, width: 74, height: 142, open: false },
+  ];
+  const exitDoor = interactiveElements.find((element) => element.type === "exit");
   const keys = new Set();
   const items = [];
   let state = "title";
@@ -27,6 +46,7 @@
   let elapsed = 0;
   let previousTime = 0;
   let pointerX = null;
+  let leftThroughExit = false;
   const player = {
     x: WIDTH / 2,
     y: GROUND_Y - PLAYER_HEIGHT,
@@ -43,74 +63,307 @@
     ctx.roundRect(x, y, width, height, radius);
   }
 
-  function drawBackground() {
-    const wall = ctx.createLinearGradient(0, 0, 0, HEIGHT);
-    wall.addColorStop(0, "#34251f");
-    wall.addColorStop(0.73, "#493126");
-    wall.addColorStop(0.74, "#6b4932");
-    wall.addColorStop(1, "#38261e");
-    ctx.fillStyle = wall;
-    ctx.fillRect(0, 0, WIDTH, HEIGHT);
-
-    ctx.fillStyle = "rgba(255, 202, 112, 0.07)";
-    ctx.fillRect(0, 0, WIDTH, 13);
-    for (let shelf = 0; shelf < 3; shelf += 1) {
-      const top = 72 + shelf * 104;
-      const bottom = top + 76;
-      ctx.fillStyle = "#231a17";
-      ctx.fillRect(28, top + 5, WIDTH - 56, 76);
-
-      let x = 43;
-      while (x < WIDTH - 55) {
-        const index = Math.floor((x * 7 + shelf * 11) % bookColors.length);
-        const bookWidth = 19 + ((x + shelf * 13) % 17);
-        const bookHeight = 42 + ((x * 3 + shelf * 9) % 29);
-        ctx.fillStyle = bookColors[index];
-        roundedRect(x, bottom - bookHeight, bookWidth, bookHeight, 3);
-        ctx.fill();
-        ctx.fillStyle = "rgba(255, 226, 165, 0.55)";
-        ctx.fillRect(x + 4, bottom - bookHeight + 8, 2, bookHeight - 16);
-        ctx.fillStyle = "rgba(30, 20, 16, 0.48)";
-        ctx.fillRect(x + bookWidth - 3, bottom - bookHeight + 2, 3, bookHeight - 2);
-        x += bookWidth + 3;
+  function createBookcase(x, y, width, rowCount, rowHeight, seed) {
+    const rows = [];
+    for (let row = 0; row < rowCount; row += 1) {
+      const shelfY = y + row * (rowHeight + 12) + rowHeight;
+      const books = [];
+      let bookX = x + 12;
+      let index = 0;
+      while (bookX < x + width - 14) {
+        const bookWidth = 17 + ((seed * 7 + row * 5 + index * 11) % 13);
+        const bookHeight = 32 + ((seed * 3 + row * 9 + index * 7) % (rowHeight - 30));
+        books.push({
+          x: bookX,
+          y: shelfY - bookHeight,
+          width: bookWidth,
+          height: bookHeight,
+          color: bookColors[(seed + row + index) % bookColors.length],
+        });
+        bookX += bookWidth + 3;
+        index += 1;
       }
+      rows.push({ shelfY, books });
+    }
+    return { type: "bookcase", x, y, width, rowHeight, rows };
+  }
 
-      const plank = ctx.createLinearGradient(0, bottom, 0, bottom + 13);
-      plank.addColorStop(0, "#aa7545");
-      plank.addColorStop(0.38, "#70472d");
-      plank.addColorStop(1, "#35231b");
-      ctx.fillStyle = plank;
-      ctx.fillRect(25, bottom, WIDTH - 50, 13);
-      ctx.fillStyle = "rgba(246, 192, 112, 0.27)";
-      ctx.fillRect(29, bottom, WIDTH - 58, 2);
+  function drawBackground() {
+    decorativeElements.forEach(drawDecoration);
+  }
+
+  function drawDecoration(element) {
+    if (element.type === "wall") {
+      const wall = ctx.createLinearGradient(0, 0, 0, FLOOR_Y);
+      wall.addColorStop(0, "#34251f");
+      wall.addColorStop(1, "#62432e");
+      ctx.fillStyle = wall;
+      ctx.fillRect(0, 0, WIDTH, FLOOR_Y);
+      ctx.fillStyle = "rgba(255, 202, 112, 0.07)";
+      ctx.fillRect(0, 0, WIDTH, 13);
+      for (let x = 24; x < WIDTH; x += 96) {
+        ctx.fillStyle = "rgba(25, 16, 12, 0.12)";
+        ctx.fillRect(x, 0, 3, FLOOR_Y);
+        ctx.fillStyle = "rgba(246, 192, 112, 0.05)";
+        ctx.fillRect(x + 3, 0, 2, FLOOR_Y);
+      }
+      return;
     }
 
-    ctx.fillStyle = "rgba(255, 202, 124, 0.09)";
-    ctx.beginPath();
-    ctx.ellipse(480, 436, 360, 28, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (element.type === "bookcase") {
+      const { x, y, width, rows } = element;
+      ctx.fillStyle = "rgba(17, 12, 10, 0.35)";
+      ctx.fillRect(x - 4, y + 5, width + 8, rows.length * (element.rowHeight + 12) + 4);
+      const backing = ctx.createLinearGradient(x, 0, x + width, 0);
+      backing.addColorStop(0, "#35231c");
+      backing.addColorStop(0.5, "#281b17");
+      backing.addColorStop(1, "#39261c");
+      ctx.fillStyle = backing;
+      ctx.fillRect(x, y, width, rows.length * (element.rowHeight + 12));
+      ctx.fillStyle = "#805635";
+      ctx.fillRect(x, y, 7, rows.length * (element.rowHeight + 12));
+      ctx.fillRect(x + width - 7, y, 7, rows.length * (element.rowHeight + 12));
 
-    ctx.fillStyle = "#3e2b21";
-    ctx.fillRect(0, FLOOR_Y, WIDTH, HEIGHT - FLOOR_Y);
-    ctx.fillStyle = "#9c6a3e";
-    ctx.fillRect(0, FLOOR_Y, WIDTH, 7);
-    ctx.fillStyle = "rgba(244, 191, 123, 0.15)";
-    for (let x = 35; x < WIDTH; x += 95) {
-      ctx.fillRect(x, FLOOR_Y + 18, 2, HEIGHT - FLOOR_Y - 18);
-    }
-    for (let y = FLOOR_Y + 49; y < HEIGHT; y += 52) {
-      ctx.fillStyle = "rgba(22, 14, 11, 0.22)";
-      ctx.fillRect(0, y, WIDTH, 2);
+      rows.forEach((row) => {
+        row.books.forEach((book) => {
+          ctx.fillStyle = "rgba(10, 7, 6, 0.35)";
+          roundedRect(book.x + 2, book.y + 3, book.width, book.height, 3);
+          ctx.fill();
+          ctx.fillStyle = book.color;
+          roundedRect(book.x, book.y, book.width, book.height, 3);
+          ctx.fill();
+          ctx.fillStyle = "rgba(255, 221, 163, 0.57)";
+          ctx.fillRect(book.x + 4, book.y + 7, 2, book.height - 14);
+          ctx.fillStyle = "rgba(35, 21, 15, 0.5)";
+          ctx.fillRect(book.x + book.width - 4, book.y + 2, 3, book.height - 2);
+          ctx.fillStyle = "rgba(241, 215, 173, 0.6)";
+          ctx.fillRect(book.x + 7, book.y + book.height - 8, book.width - 12, 2);
+        });
+        const plank = ctx.createLinearGradient(0, row.shelfY, 0, row.shelfY + 13);
+        plank.addColorStop(0, "#c18a50");
+        plank.addColorStop(0.35, "#82532f");
+        plank.addColorStop(1, "#493020");
+        ctx.fillStyle = plank;
+        ctx.fillRect(x - 5, row.shelfY, width + 10, 13);
+        ctx.fillStyle = "rgba(255, 220, 159, 0.4)";
+        ctx.fillRect(x - 2, row.shelfY, width + 4, 2);
+      });
+      return;
     }
 
-    ctx.fillStyle = "rgba(255, 195, 106, 0.08)";
-    ctx.beginPath();
-    ctx.moveTo(420, 0);
-    ctx.lineTo(540, 0);
-    ctx.lineTo(720, FLOOR_Y);
-    ctx.lineTo(240, FLOOR_Y);
-    ctx.closePath();
-    ctx.fill();
+    if (element.type === "floorTiles") {
+      ctx.fillStyle = "#34241c";
+      ctx.fillRect(0, FLOOR_Y, WIDTH, HEIGHT - FLOOR_Y);
+      const tileWidth = 120;
+      const tileHeight = 60;
+      for (let row = 0; row < 2; row += 1) {
+        for (let column = -1; column < 9; column += 1) {
+          const x = column * tileWidth - (row % 2) * (tileWidth / 2);
+          const y = FLOOR_Y + row * tileHeight;
+          ctx.fillStyle = (row + column) % 2 === 0 ? "#483125" : "#3e2b22";
+          ctx.fillRect(x + 2, y + 2, tileWidth - 4, tileHeight - 4);
+          ctx.strokeStyle = "rgba(224, 172, 111, 0.2)";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 2, y + 2, tileWidth - 4, tileHeight - 4);
+          ctx.fillStyle = "rgba(238, 195, 137, 0.08)";
+          ctx.fillRect(x + 14, y + 12, tileWidth - 28, 2);
+        }
+      }
+      ctx.fillStyle = "#a87647";
+      ctx.fillRect(0, FLOOR_Y, WIDTH, 7);
+      ctx.fillStyle = "rgba(255, 211, 145, 0.28)";
+      ctx.fillRect(0, FLOOR_Y, WIDTH, 2);
+      return;
+    }
+
+    if (element.type === "rug") {
+      ctx.fillStyle = "rgba(16, 10, 9, 0.3)";
+      roundedRect(element.x + 6, element.y + 5, element.width, element.height, 12);
+      ctx.fill();
+      ctx.fillStyle = "#674033";
+      roundedRect(element.x, element.y, element.width, element.height, 12);
+      ctx.fill();
+      ctx.strokeStyle = "#b17b4d";
+      ctx.lineWidth = 3;
+      roundedRect(element.x + 9, element.y + 8, element.width - 18, element.height - 16, 8);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(226, 185, 132, 0.48)";
+      ctx.lineWidth = 1;
+      for (let x = element.x + 28; x < element.x + element.width - 20; x += 25) {
+        ctx.beginPath();
+        ctx.moveTo(x, element.y + 14);
+        ctx.lineTo(x + 12, element.y + element.height / 2);
+        ctx.lineTo(x, element.y + element.height - 14);
+        ctx.stroke();
+      }
+      return;
+    }
+
+    if (element.type === "clock") {
+      ctx.fillStyle = "#211815";
+      ctx.beginPath();
+      ctx.arc(element.x, element.y, element.radius + 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#c39a5d";
+      ctx.beginPath();
+      ctx.arc(element.x, element.y, element.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#2c201b";
+      ctx.beginPath();
+      ctx.arc(element.x, element.y, element.radius - 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#ead6aa";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(element.x, element.y);
+      ctx.lineTo(element.x, element.y - 12);
+      ctx.moveTo(element.x, element.y);
+      ctx.lineTo(element.x + 9, element.y + 5);
+      ctx.stroke();
+      return;
+    }
+
+    if (element.type === "portrait") {
+      ctx.fillStyle = "#bd9058";
+      ctx.fillRect(element.x - 5, element.y - 5, element.width + 10, element.height + 10);
+      ctx.fillStyle = "#35241d";
+      ctx.fillRect(element.x, element.y, element.width, element.height);
+      ctx.fillStyle = "#789080";
+      ctx.fillRect(element.x + 6, element.y + 6, element.width - 12, element.height - 12);
+      ctx.fillStyle = "#d4b28a";
+      ctx.beginPath();
+      ctx.arc(element.x + element.width / 2, element.y + 27, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#47332b";
+      ctx.beginPath();
+      ctx.ellipse(element.x + element.width / 2, element.y + 62, 22, 19, 0, Math.PI, 0);
+      ctx.fill();
+      return;
+    }
+
+    if (element.type === "wallLamp") {
+      ctx.fillStyle = "#c49557";
+      ctx.fillRect(element.x, element.y, 3, 28);
+      ctx.fillRect(element.x - 6, element.y + 25, 15, 4);
+      ctx.fillStyle = "#f3ce8a";
+      ctx.beginPath();
+      ctx.moveTo(element.x - 5, element.y);
+      ctx.lineTo(element.x + 8, element.y);
+      ctx.lineTo(element.x + 5, element.y + 15);
+      ctx.lineTo(element.x - 2, element.y + 15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(255, 198, 108, 0.08)";
+      ctx.beginPath();
+      ctx.moveTo(element.x - 5, element.y + 15);
+      ctx.lineTo(element.x + 8, element.y + 15);
+      ctx.lineTo(element.x + 56, element.y + 100);
+      ctx.lineTo(element.x - 45, element.y + 100);
+      ctx.closePath();
+      ctx.fill();
+      return;
+    }
+
+    if (element.type === "ladder") {
+      ctx.save();
+      ctx.translate(element.x, element.y);
+      ctx.rotate(-0.11);
+      ctx.strokeStyle = "#8b5a35";
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-14, element.height);
+      ctx.moveTo(31, 0);
+      ctx.lineTo(17, element.height);
+      ctx.stroke();
+      ctx.lineWidth = 4;
+      for (let y = 18; y < element.height; y += 25) {
+        ctx.beginPath();
+        ctx.moveTo(-2 - y * 0.08, y);
+        ctx.lineTo(29 - y * 0.08, y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawInteractiveElements() {
+    interactiveElements.forEach((element) => {
+      if (element.type === "platform") {
+        ctx.fillStyle = "rgba(14, 9, 7, 0.35)";
+        ctx.fillRect(element.x + 7, element.y + element.height, element.width - 14, 11);
+        ctx.fillStyle = "#66412a";
+        ctx.fillRect(element.x + 13, element.y + element.height, 8, 20);
+        ctx.fillRect(element.x + element.width - 21, element.y + element.height, 8, 20);
+        ctx.fillStyle = "#815332";
+        ctx.fillRect(element.x, element.y + 5, element.width, element.height - 5);
+        ctx.fillStyle = "#c08b52";
+        ctx.fillRect(element.x - 3, element.y, element.width + 6, 8);
+        ctx.fillStyle = "rgba(255, 221, 166, 0.4)";
+        ctx.fillRect(element.x, element.y, element.width, 2);
+        ctx.fillStyle = "rgba(48, 29, 19, 0.45)";
+        for (let x = element.x + 14; x < element.x + element.width - 8; x += 32) {
+          ctx.fillRect(x, element.y + 3, 2, 2);
+        }
+      } else if (element.type === "exit") {
+        drawExitDoor(element);
+      }
+    });
+
+    const canExit = state === "playing"
+      && player.onGround
+      && Math.abs(player.x - (exitDoor.x + exitDoor.width / 2)) < 78;
+    if (canExit) {
+      ctx.fillStyle = "rgba(35, 23, 18, 0.88)";
+      roundedRect(exitDoor.x - 8, exitDoor.y - 27, exitDoor.width + 16, 20, 5);
+      ctx.fill();
+      ctx.fillStyle = "#f2d394";
+      ctx.font = "bold 12px Georgia, serif";
+      ctx.textAlign = "center";
+      ctx.fillText("E  •  EXIT", exitDoor.x + exitDoor.width / 2, exitDoor.y - 13);
+    }
+  }
+
+  function drawExitDoor(door) {
+    ctx.fillStyle = "rgba(15, 10, 8, 0.5)";
+    ctx.fillRect(door.x - 7, door.y - 7, door.width + 14, door.height + 7);
+    ctx.fillStyle = "#ba8950";
+    ctx.fillRect(door.x - 5, door.y - 5, door.width + 10, door.height + 5);
+    ctx.fillStyle = "#2d201a";
+    ctx.fillRect(door.x, door.y, door.width, door.height);
+    ctx.fillStyle = "#493020";
+    ctx.fillRect(door.x + 5, door.y + 5, door.width - 10, door.height - 5);
+
+    ctx.save();
+    if (door.open) {
+      ctx.translate(door.x + 7, door.y + 3);
+      ctx.rotate(-0.63);
+      ctx.fillStyle = "#70482e";
+      ctx.fillRect(0, 0, door.width - 12, door.height - 4);
+      ctx.fillStyle = "#a87849";
+      ctx.strokeStyle = "#c39761";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(7, 7, door.width - 26, door.height - 20);
+      ctx.fillRect(11, 13, 3, door.height - 33);
+      ctx.fillStyle = "#e2bd78";
+      ctx.beginPath();
+      ctx.arc(door.width - 24, door.height / 2, 3, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = "#70482e";
+      ctx.fillRect(door.x + 7, door.y + 3, door.width - 14, door.height - 4);
+      ctx.strokeStyle = "#c39761";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(door.x + 14, door.y + 12, door.width - 28, 49);
+      ctx.strokeRect(door.x + 14, door.y + 72, door.width - 28, 57);
+      ctx.fillStyle = "#e2bd78";
+      ctx.beginPath();
+      ctx.arc(door.x + door.width - 20, door.y + 72, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.fillStyle = "#d2a268";
+    ctx.fillRect(door.x - 9, door.y - 9, door.width + 18, 5);
   }
 
   function drawBook(item) {
@@ -346,11 +599,12 @@
     ctx.fillText(prompt, WIDTH / 2, 374);
     ctx.fillStyle = "rgba(245, 223, 184, 0.66)";
     ctx.font = "14px Georgia, serif";
-    ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    QUICK DROP: ↓ / S", WIDTH / 2, 402);
+    ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    DROP: ↓ / S    EXIT: E", WIDTH / 2, 402);
   }
 
   function draw() {
     drawBackground();
+    drawInteractiveElements();
     items.forEach((item) => item.type === "book" ? drawBook(item) : drawInk(item));
     drawPlayer();
     drawHud();
@@ -362,7 +616,9 @@
         "CLICK OR PRESS ENTER TO BEGIN"
       );
     } else if (state === "over") {
-      const result = timeLeft <= 0 ? "The library is back in order!" : "The night shift got away from you.";
+      const result = leftThroughExit
+        ? "You found the exit and clocked out!"
+        : timeLeft <= 0 ? "The library is back in order!" : "The night shift got away from you.";
       drawOverlay(
         "Shift Complete",
         [result, `You saved ${score} ${score === 1 ? "book" : "books"}.`, "Ready for another round?"],
@@ -388,6 +644,8 @@
     player.state = "idle";
     player.animTime = 0;
     pointerX = null;
+    leftThroughExit = false;
+    exitDoor.open = false;
   }
 
   function spawnItem() {
@@ -437,13 +695,29 @@
     if (keys.has("ArrowDown") || keys.has("s")) {
       if (!player.onGround) player.vy = Math.min(player.vy + 850 * delta, 900);
     }
+    const previousBottom = player.y + PLAYER_HEIGHT;
     player.vy += GRAVITY * delta;
     player.y += player.vy * delta;
-    if (player.y + PLAYER_HEIGHT >= GROUND_Y) {
+    let landed = false;
+    if (player.vy >= 0) {
+      for (const platform of interactiveElements) {
+        if (platform.type !== "platform") continue;
+        const overlapsPlatform = player.x + halfWidth > platform.x
+          && player.x - halfWidth < platform.x + platform.width;
+        if (overlapsPlatform && previousBottom <= platform.y && player.y + PLAYER_HEIGHT >= platform.y) {
+          player.y = platform.y - PLAYER_HEIGHT;
+          player.vy = 0;
+          player.onGround = true;
+          landed = true;
+          break;
+        }
+      }
+    }
+    if (!landed && player.y + PLAYER_HEIGHT >= GROUND_Y) {
       player.y = GROUND_Y - PLAYER_HEIGHT;
       player.vy = 0;
       player.onGround = true;
-    } else {
+    } else if (!landed) {
       player.onGround = false;
     }
     player.animTime += delta;
@@ -481,7 +755,10 @@
       }
     }
 
-    if (lives <= 0 || timeLeft <= 0) state = "over";
+    if (lives <= 0 || timeLeft <= 0) {
+      state = "over";
+      if (timeLeft <= 0) exitDoor.open = true;
+    }
   }
 
   function gameLoop(timestamp) {
@@ -521,6 +798,13 @@
     if (["ArrowLeft", "ArrowRight", "a", "d"].includes(key)) pointerX = null;
     keys.add(key);
     if ((key === "Enter" || key === " ") && state !== "playing") startGame();
+    else if (!event.repeat && key === "e" && state === "playing" && player.onGround
+      && Math.abs(player.x - (exitDoor.x + exitDoor.width / 2)) < 78) {
+      exitDoor.open = true;
+      leftThroughExit = true;
+      state = "over";
+      keys.clear();
+    }
     else if (!event.repeat && state === "playing" && ["ArrowUp", "w", " "].includes(key) && player.onGround) {
       player.vy = JUMP_VELOCITY;
       player.onGround = false;
