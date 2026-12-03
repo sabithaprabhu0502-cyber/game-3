@@ -20,8 +20,8 @@
   const decorativeElements = [
     { type: "wall" },
     createBookcase(28, 54, 904, 2, 52, 1),
-    createBookcase(35, 198, 770, 1, 52, 4),
-    createBookcase(815, 198, 110, 1, 52, 7),
+    createBookcase(35, 198, 520, 1, 52, 4),
+    createBookcase(600, 198, 180, 1, 52, 7),
     { type: "clock", x: 480, y: 33, radius: 22 },
     { type: "portrait", x: 76, y: 267, width: 68, height: 83 },
     { type: "wallLamp", x: 789, y: 256 },
@@ -30,11 +30,13 @@
     { type: "rug", x: 280, y: 452, width: 400, height: 68 },
   ];
   const interactiveElements = [
-    { type: "platform", x: 132, y: 400, width: 196, height: 18 },
-    { type: "platform", x: 374, y: 365, width: 184, height: 18 },
-    { type: "platform", x: 624, y: 400, width: 180, height: 18 },
+    { type: "platform", x: 110, y: 400, width: 150, height: 18 },
+    { type: "platform", x: 390, y: 365, width: 130, height: 18 },
+    { type: "platform", x: 810, y: 310, width: 30, height: 18 },
+    createMovableBookcase(520, 438, 60, 50, 6),
+    createMovableBookcase(190, 445, 90, 43, 9),
     { type: "obstacle", x: 300, y: 476, width: 42, height: 24 },
-    { type: "obstacle", x: 570, y: 472, width: 46, height: 28 },
+    { type: "obstacle", x: 840, y: 472, width: 46, height: 28 },
     { type: "exit", x: 846, y: 278, width: 74, height: 142, open: false },
   ];
   const exitDoor = interactiveElements.find((element) => element.type === "exit");
@@ -63,6 +65,10 @@
   function roundedRect(x, y, width, height, radius) {
     ctx.beginPath();
     ctx.roundRect(x, y, width, height, radius);
+  }
+
+  function makeAABB(x, y, width, height) {
+    return { left: x, right: x + width, top: y, bottom: y + height };
   }
 
   function intersectsAABB(first, second) {
@@ -100,6 +106,8 @@
         solids.push({ ...element, oneWayTop: true, noHorizontal: true });
       } else if (element.type === "obstacle") {
         solids.push({ ...element, oneWayTop: true });
+      } else if (element.type === "movableShelf") {
+        solids.push(element);
       } else if (element.type === "exit" && !element.open) {
         solids.push(element);
       }
@@ -111,6 +119,16 @@
       { type: "wall", x: 0, y: -64, width: WIDTH, height: 64 }
     );
     return solids;
+  }
+
+  function createMovableBookcase(x, y, width, rowHeight, seed) {
+    const section = createBookcase(x, y, width, 1, rowHeight, seed);
+    return {
+      ...section,
+      type: "movableShelf",
+      mobility: "movable",
+      height: rowHeight + 12,
+    };
   }
 
   function createBookcase(x, y, width, rowCount, rowHeight, seed) {
@@ -135,7 +153,18 @@
       }
       rows.push({ shelfY, books });
     }
-    return { type: "bookcase", x, y, width, rowHeight, rows };
+    return { type: "bookcase", mobility: "static", x, y, width, rowHeight, rows };
+  }
+
+  function tryMoveShelf(shelf, amount, solids) {
+    const nextX = shelf.x + amount;
+    if (nextX < 0 || nextX + shelf.width > WIDTH) return false;
+
+    const proposedBounds = makeAABB(nextX, shelf.y, shelf.width, shelf.height);
+    const blocked = solids.some((other) => other !== shelf && intersectsAABB(proposedBounds, other));
+    if (blocked) return false;
+    shelf.x = nextX;
+    return true;
   }
 
   function drawBackground() {
@@ -357,6 +386,8 @@
         }
       } else if (element.type === "exit") {
         drawExitDoor(element);
+      } else if (element.type === "movableShelf") {
+        drawDecoration({ ...element, type: "bookcase" });
       } else if (element.type === "obstacle") {
         ctx.fillStyle = "rgba(14, 9, 7, 0.3)";
         ctx.fillRect(element.x + 4, element.y + element.height, element.width, 5);
@@ -661,7 +692,7 @@
     ctx.fillText(prompt, WIDTH / 2, 374);
     ctx.fillStyle = "rgba(245, 223, 184, 0.66)";
     ctx.font = "14px Georgia, serif";
-    ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    DROP: ↓ / S    EXIT: E", WIDTH / 2, 402);
+    ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    PUSH SHELVES    EXIT: E", WIDTH / 2, 402);
   }
 
   function draw() {
@@ -674,7 +705,7 @@
     if (state === "title") {
       drawOverlay(
         "Night Shift",
-        ["The shelves are restless tonight.", "Catch books, dodge ink, and jump the return bins.", "Reach the exit or finish your 60-second shift."],
+        ["The shelves are restless tonight.", "Catch books, dodge ink, and push shelf sections.", "Reach the exit or finish your 60-second shift."],
         "CLICK OR PRESS ENTER TO BEGIN"
       );
     } else if (state === "over") {
@@ -745,6 +776,7 @@
       player.vx = Math.min(0, player.vx + FRICTION * delta);
     }
     player.vx = Math.max(-MAX_RUN_SPEED, Math.min(MAX_RUN_SPEED, player.vx));
+    const previousX = player.x;
     player.x += player.vx * delta;
     const halfWidth = PLAYER_WIDTH / 2;
     if (player.x < halfWidth) {
@@ -754,11 +786,14 @@
       player.x = WIDTH - halfWidth;
       player.vx = Math.min(0, player.vx);
     }
+    const horizontalMove = player.x - previousX;
     const solids = getSolidObjects();
     for (const solid of solids) {
       if (solid.noHorizontal) continue;
       const bounds = playerAABB();
       if (!intersectsAABB(bounds, solid)) continue;
+      if (solid.type === "movableShelf" && horizontalMove !== 0
+        && tryMoveShelf(solid, horizontalMove, solids)) continue;
       if (player.vx > 0) player.x = solid.x - halfWidth;
       else if (player.vx < 0) player.x = solid.x + solid.width + halfWidth;
       player.vx = 0;
