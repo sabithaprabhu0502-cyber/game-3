@@ -41,6 +41,7 @@
     { type: "platform", x: 810, y: 310, width: 30, height: 18 },
     createMovingPlatform(90, 14, [{ x: 530, y: 368 }, { x: 650, y: 368 }], 2.5, 2.5, 78, 260),
     createMovingPlatform(50, 14, [{ x: 690, y: 286 }, { x: 690, y: 350 }], 4, 2.5, 64, 240),
+    createRotatingBookshelf(265, 345, 100, 46, 12, [0, Math.PI / 2], 3, 2.5, 1.25, 2.2),
     createMovableBookcase(520, 438, 60, 50, 6, [520, 760], 3.5, 2.5, 42),
     createMovableBookcase(80, 445, 90, 43, 9, [80, 210], 6, 3, 36),
     { type: "obstacle", x: 300, y: 476, width: 42, height: 24 },
@@ -138,6 +139,8 @@
         solids.push({ ...element, oneWayTop: true, noHorizontal: true });
       } else if (element.type === "movingPlatform") {
         solids.push(element);
+      } else if (element.type === "rotatingShelf") {
+        solids.push({ ...getRotatingShelfBounds(element), type: "rotatingShelf", source: element });
       } else if (element.type === "obstacle") {
         solids.push({ ...element, oneWayTop: true });
       } else if (element.type === "movableShelf") {
@@ -221,6 +224,43 @@
     };
   }
 
+  function createRotatingBookshelf(x, y, width, height, seed, orientations, initialDelay, interval, speed, acceleration) {
+    const shelf = createBookcase(x, y, width, 1, height - 12, seed);
+    return {
+      ...shelf,
+      type: "rotatingShelf",
+      height,
+      angle: orientations[0],
+      orientations,
+      orientationIndex: 0,
+      targetOrientationIndex: 1,
+      targetAngle: orientations[1],
+      angularVelocity: 0,
+      rotationWait: initialDelay,
+      rotationInitialDelay: initialDelay,
+      rotationInterval: interval,
+      rotationSpeed: speed,
+      rotationAcceleration: acceleration,
+      rotating: false,
+    };
+  }
+
+  function getRotatingShelfBounds(shelf, angle) {
+    const rotation = angle === undefined ? shelf.angle : angle;
+    const cosine = Math.abs(Math.cos(rotation));
+    const sine = Math.abs(Math.sin(rotation));
+    const width = shelf.width * cosine + shelf.height * sine;
+    const height = shelf.width * sine + shelf.height * cosine;
+    const centerX = shelf.x + shelf.width / 2;
+    const centerY = shelf.y + shelf.height / 2;
+    return {
+      x: centerX - width / 2,
+      y: centerY - height / 2,
+      width,
+      height,
+    };
+  }
+
   function tryMoveShelf(shelf, amount, solids) {
     const nextX = shelf.x + amount;
     if (nextX < 0 || nextX + shelf.width > WIDTH) return false;
@@ -290,9 +330,11 @@
     });
   }
 
-  function advancePlatformAxis(position, target, velocity, speed, acceleration, delta) {
+  function advancePlatformAxis(position, target, velocity, speed, acceleration, delta, tolerance) {
     const distance = target - position;
-    if (Math.abs(distance) < 0.5) return { position: target, velocity: 0 };
+    if (Math.abs(distance) < (tolerance === undefined ? 0.5 : tolerance)) {
+      return { position: target, velocity: 0 };
+    }
 
     const brakingSpeed = Math.sqrt(2 * acceleration * Math.abs(distance));
     const desiredVelocity = Math.sign(distance) * Math.min(speed, brakingSpeed);
@@ -305,6 +347,46 @@
       return { position: target, velocity: 0 };
     }
     return { position: position + movement, velocity: nextVelocity };
+  }
+
+  function updateRotatingBookshelves(delta) {
+    const solids = getSolidObjects();
+    interactiveElements.forEach((shelf) => {
+      if (shelf.type !== "rotatingShelf") return;
+      if (!shelf.rotating) {
+        shelf.rotationWait -= delta;
+        if (shelf.rotationWait > 0) return;
+        shelf.rotating = true;
+      }
+
+      const next = advancePlatformAxis(
+        shelf.angle,
+        shelf.targetAngle,
+        shelf.angularVelocity,
+        shelf.rotationSpeed,
+        shelf.rotationAcceleration,
+        delta,
+        0.002
+      );
+      const proposedBounds = getRotatingShelfBounds(shelf, next.position);
+      const blockedBySolid = solids.some((solid) => solid.source !== shelf
+        && intersectsAABB(makeAABB(proposedBounds.x, proposedBounds.y, proposedBounds.width, proposedBounds.height), solid));
+      const blockedByPlayer = intersectsAABB(playerAABB(), proposedBounds);
+      if (blockedBySolid || blockedByPlayer) {
+        shelf.angularVelocity = 0;
+        return;
+      }
+
+      shelf.angle = next.position;
+      shelf.angularVelocity = next.velocity;
+      if (shelf.angle === shelf.targetAngle) {
+        shelf.orientationIndex = shelf.targetOrientationIndex;
+        shelf.targetOrientationIndex = (shelf.targetOrientationIndex + 1) % shelf.orientations.length;
+        shelf.targetAngle = shelf.orientations[shelf.targetOrientationIndex];
+        shelf.rotating = false;
+        shelf.rotationWait = shelf.rotationInterval;
+      }
+    });
   }
 
   function tryMovePlatform(platform, nextX, nextY, solids) {
@@ -657,6 +739,24 @@
         for (let x = element.x + 14; x < element.x + element.width - 8; x += 32) {
           ctx.fillRect(x, element.y + 3, 2, 2);
         }
+      } else if (element.type === "rotatingShelf") {
+        ctx.save();
+        ctx.translate(element.x + element.width / 2, element.y + element.height / 2);
+        ctx.rotate(element.angle);
+        drawDecoration({
+          ...element,
+          type: "bookcase",
+          x: -element.width / 2,
+          y: -element.height / 2,
+        });
+        ctx.restore();
+        ctx.fillStyle = "#d4a348";
+        ctx.beginPath();
+        ctx.arc(element.x + element.width / 2, element.y + element.height / 2, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#f4dfb6";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
       } else if (element.type === "exit") {
         drawExitDoor(element);
       } else if (element.type === "movableShelf") {
@@ -1122,6 +1222,14 @@
         element.vy = 0;
         element.autoWait = element.autoInitialDelay;
         element.autoMoving = false;
+      } else if (element.type === "rotatingShelf") {
+        element.angle = element.orientations[0];
+        element.orientationIndex = 0;
+        element.targetOrientationIndex = 1;
+        element.targetAngle = element.orientations[1];
+        element.angularVelocity = 0;
+        element.rotationWait = element.rotationInitialDelay;
+        element.rotating = false;
       }
     });
     player.x = WIDTH / 2;
@@ -1159,6 +1267,7 @@
     timeLeft = Math.max(0, ROUND_LENGTH - elapsed);
     updateAutomaticShelves(delta);
     updateMovingPlatforms(delta);
+    updateRotatingBookshelves(delta);
 
     let direction = Number(keys.has("ArrowRight") || keys.has("d"))
       - Number(keys.has("ArrowLeft") || keys.has("a"));
