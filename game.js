@@ -49,6 +49,11 @@
     { type: "exit", x: 846, y: 278, width: 74, height: 142, open: false, locked: true },
   ];
   const exitDoor = interactiveElements.find((element) => element.type === "exit");
+  const movingHazards = [
+    createMovingHazard("cart", 355, 466, 48, 34, [355, 460], 78, 210),
+    createMovingHazard("shelfBlocker", 440, 286, 42, 66, [440, 490], 42, 170),
+  ];
+  const fallingBooks = [];
   const keys = new Set();
   const items = [];
   let state = "title";
@@ -56,6 +61,7 @@
   let lives = 3;
   let timeLeft = ROUND_LENGTH;
   let spawnClock = 0;
+  let fallingBookClock = 1.4;
   let elapsed = 0;
   let previousTime = 0;
   let pointerX = null;
@@ -69,6 +75,8 @@
     facing: 1,
     state: "idle",
     animTime: 0,
+    invulnerabilityTime: 0,
+    damageFlash: 0,
   };
 
   function roundedRect(x, y, width, height, radius) {
@@ -149,6 +157,7 @@
         solids.push(element);
       }
     });
+    movingHazards.forEach((hazard) => solids.push(hazard));
 
     solids.push(
       { type: "wall", x: -64, y: -HEIGHT, width: 64, height: HEIGHT * 3 },
@@ -224,11 +233,30 @@
     };
   }
 
+  function createMovingHazard(kind, x, y, width, height, route, speed, acceleration) {
+    return {
+      type: "movingHazard",
+      kind,
+      x,
+      y,
+      width,
+      height,
+      route,
+      targetIndex: 1,
+      targetX: route[1],
+      vx: 0,
+      speed,
+      acceleration,
+    };
+  }
+
   function createRotatingBookshelf(x, y, width, height, seed, orientations, initialDelay, interval, speed, acceleration) {
-    const shelf = createBookcase(x, y, width, 1, height - 12, seed);
+    const shelf = createBookcase(-width / 2, -height / 2, width, 1, height - 12, seed);
     return {
       ...shelf,
       type: "rotatingShelf",
+      x,
+      y,
       height,
       angle: orientations[0],
       orientations,
@@ -471,6 +499,85 @@
         platform.autoWait = platform.autoInterval;
       }
     });
+  }
+
+  function takePlayerDamage() {
+    if (player.invulnerabilityTime > 0 || state !== "playing") return false;
+    lives = Math.max(0, lives - 1);
+    player.invulnerabilityTime = 1.15;
+    player.damageFlash = 0.65;
+    return true;
+  }
+
+  function updateMovingHazards(delta) {
+    const solids = getSolidObjects();
+    movingHazards.forEach((hazard) => {
+      const targetX = hazard.route[hazard.targetIndex];
+      hazard.targetX = targetX;
+      const next = advancePlatformAxis(
+        hazard.x,
+        targetX,
+        hazard.vx,
+        hazard.speed,
+        hazard.acceleration,
+        delta
+      );
+      const proposed = makeAABB(next.position, hazard.y, hazard.width, hazard.height);
+      if (solids.some((solid) => solid !== hazard && intersectsAABB(proposed, solid))) {
+        hazard.vx = 0;
+        return;
+      }
+      if (intersectsAABB(playerAABB(), proposed)) {
+        takePlayerDamage();
+        hazard.vx = 0;
+        return;
+      }
+
+      hazard.x = next.position;
+      hazard.vx = next.velocity;
+      if (hazard.x === targetX) {
+        hazard.targetIndex = (hazard.targetIndex + 1) % hazard.route.length;
+      }
+    });
+  }
+
+  function spawnFallingBook() {
+    fallingBooks.push({
+      x: 70 + Math.random() * (WIDTH - 140),
+      y: 120,
+      width: 28,
+      height: 36,
+      speed: 250 + Math.random() * 85,
+      rotation: (Math.random() - 0.5) * 0.35,
+      spin: (Math.random() - 0.5) * 1.7,
+      color: bookColors[Math.floor(Math.random() * bookColors.length)],
+    });
+  }
+
+  function updateFallingBooks(delta) {
+    fallingBookClock -= delta;
+    if (fallingBookClock <= 0) {
+      spawnFallingBook();
+      fallingBookClock = 2.8 + Math.random() * 1.5;
+    }
+
+    for (let i = fallingBooks.length - 1; i >= 0; i -= 1) {
+      const book = fallingBooks[i];
+      book.y += book.speed * delta;
+      book.rotation += book.spin * delta;
+      const bookBounds = makeAABB(
+        book.x - book.width / 2,
+        book.y - book.height / 2,
+        book.width,
+        book.height
+      );
+      if (intersectsAABB(playerAABB(), bookBounds)) {
+        takePlayerDamage();
+        fallingBooks.splice(i, 1);
+      } else if (book.y - book.height / 2 > HEIGHT) {
+        fallingBooks.splice(i, 1);
+      }
+    }
   }
 
   function getNearbyCollectible() {
@@ -795,6 +902,50 @@
     }
   }
 
+  function drawMovingHazards() {
+    movingHazards.forEach((hazard) => {
+      if (hazard.kind === "cart") {
+        ctx.fillStyle = "rgba(14, 9, 7, 0.4)";
+        ctx.fillRect(hazard.x + 3, hazard.y + hazard.height, hazard.width + 4, 5);
+        ctx.fillStyle = "#65432d";
+        ctx.fillRect(hazard.x, hazard.y + 8, hazard.width, hazard.height - 11);
+        ctx.fillStyle = "#b17b4d";
+        ctx.fillRect(hazard.x - 2, hazard.y + 4, hazard.width + 4, 8);
+        ctx.fillStyle = "#d5ad72";
+        ctx.fillRect(hazard.x + 4, hazard.y + 5, hazard.width - 8, 2);
+        ["#b44b39", "#496e64", "#d4a348"].forEach((color, index) => {
+          ctx.fillStyle = color;
+          ctx.fillRect(hazard.x + 7 + index * 12, hazard.y - 7, 10, 14);
+        });
+        ctx.fillStyle = "#29201a";
+        [hazard.x + 10, hazard.x + hazard.width - 10].forEach((wheelX) => {
+          ctx.beginPath();
+          ctx.arc(wheelX, hazard.y + hazard.height - 2, 5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      } else {
+        ctx.fillStyle = "rgba(14, 9, 7, 0.38)";
+        ctx.fillRect(hazard.x + 5, hazard.y + hazard.height, hazard.width, 6);
+        ctx.fillStyle = "#3e2b21";
+        ctx.fillRect(hazard.x, hazard.y, hazard.width, hazard.height);
+        ctx.fillStyle = "#96633a";
+        ctx.fillRect(hazard.x + 4, hazard.y + 5, hazard.width - 8, hazard.height - 10);
+        for (let row = 0; row < 3; row += 1) {
+          const shelfY = hazard.y + 21 + row * 19;
+          ctx.fillStyle = "#c08b52";
+          ctx.fillRect(hazard.x + 2, shelfY, hazard.width - 4, 4);
+          for (let book = 0; book < 3; book += 1) {
+            ctx.fillStyle = bookColors[(row + book) % bookColors.length];
+            ctx.fillRect(hazard.x + 6 + book * 10, shelfY - 12, 8, 12);
+          }
+        }
+        ctx.fillStyle = "#d4a348";
+        ctx.fillRect(hazard.x + hazard.width / 2 - 3, hazard.y + 3, 6, 5);
+      }
+    });
+    fallingBooks.forEach(drawBook);
+  }
+
   function drawCollectibleBooks() {
     collectibleBooks.forEach((book) => {
       if (book.collected || collectedBookIds.has(book.id)) return;
@@ -930,6 +1081,9 @@
     const armLift = player.state === "jumping" ? -12 : player.state === "falling" ? -2 : 0;
 
     ctx.save();
+    if (player.damageFlash > 0 && Math.floor(player.damageFlash * 18) % 2 === 0) {
+      ctx.globalAlpha = 0.42;
+    }
     ctx.translate(player.x, player.y + idleBob);
     ctx.scale(player.facing, 1);
     ctx.lineCap = "round";
@@ -1043,6 +1197,16 @@
     ctx.fillStyle = "#38251d";
     ctx.fillRect(4, 17, 2, 2);
     ctx.restore();
+    if (player.damageFlash > 0) {
+      ctx.strokeStyle = `rgba(235, 83, 67, ${Math.min(0.9, player.damageFlash + 0.2)})`;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(
+        player.x - PLAYER_WIDTH / 2 - 2,
+        player.y - 2,
+        PLAYER_WIDTH + 4,
+        PLAYER_HEIGHT + 4
+      );
+    }
   }
 
   function drawHudPanel(x, y, width, height) {
@@ -1168,6 +1332,7 @@
   function draw() {
     drawBackground();
     drawInteractiveElements();
+    drawMovingHazards();
     drawCollectibleBooks();
     items.forEach((item) => item.type === "book" ? drawBook(item) : drawInk(item));
     drawPlayer();
@@ -1175,7 +1340,13 @@
     if (state === "title") {
       drawOverlay(
         "Night Shift",
-        ["The exit is locked until both target books are collected.", "Find the red atlas and golden volume on different shelf levels.", "Push shelves into place, then press E near each book."],
+        [
+          "The exit is locked until both target books are collected.",
+          "Find the red atlas and golden volume on different shelf levels.",
+          "Push shelves into place, then press E near each book.",
+          "Ride moving platforms; keep clear of the rotating shelf.",
+          "Dodge falling books, sliding carts, and shelf blockers.",
+        ],
         "CLICK OR PRESS ENTER TO BEGIN"
       );
     } else if (state === "over") {
@@ -1199,13 +1370,21 @@
     lives = 3;
     timeLeft = ROUND_LENGTH;
     spawnClock = 0.55;
+    fallingBookClock = 1.4;
     elapsed = 0;
     items.length = 0;
+    fallingBooks.length = 0;
     collectedBookIds.clear();
     collectibleBooks.forEach((book) => {
       book.collected = false;
     });
     exitDoor.locked = true;
+    movingHazards.forEach((hazard) => {
+      hazard.x = hazard.route[0];
+      hazard.targetIndex = 1;
+      hazard.targetX = hazard.route[1];
+      hazard.vx = 0;
+    });
     interactiveElements.forEach((element) => {
       if (element.type === "movableShelf") {
         element.x = element.autoPositions[0];
@@ -1240,6 +1419,8 @@
     player.facing = 1;
     player.state = "idle";
     player.animTime = 0;
+    player.invulnerabilityTime = 0;
+    player.damageFlash = 0;
     pointerX = null;
     keys.clear();
     leftThroughExit = false;
@@ -1265,9 +1446,12 @@
     if (state !== "playing") return;
     elapsed += delta;
     timeLeft = Math.max(0, ROUND_LENGTH - elapsed);
+    player.invulnerabilityTime = Math.max(0, player.invulnerabilityTime - delta);
+    player.damageFlash = Math.max(0, player.damageFlash - delta);
     updateAutomaticShelves(delta);
     updateMovingPlatforms(delta);
     updateRotatingBookshelves(delta);
+    updateMovingHazards(delta);
 
     let direction = Number(keys.has("ArrowRight") || keys.has("d"))
       - Number(keys.has("ArrowLeft") || keys.has("a"));
@@ -1299,6 +1483,7 @@
       if (solid.noHorizontal) continue;
       const bounds = playerAABB();
       if (!intersectsAABB(bounds, solid)) continue;
+      if (solid.type === "movingHazard") takePlayerDamage();
       if (solid.type === "movableShelf" && horizontalMove !== 0
         && tryMoveShelf(solid, horizontalMove, solids)) {
         solid.autoMoving = false;
@@ -1321,6 +1506,7 @@
       const bounds = playerAABB();
       const overlapsHorizontally = bounds.right > solid.x && bounds.left < solid.x + solid.width;
       if (!overlapsHorizontally) continue;
+      if (solid.type === "movingHazard" && intersectsAABB(bounds, solid)) takePlayerDamage();
 
       const crossedTop = previousBounds.bottom <= solid.y && bounds.bottom >= solid.y;
       const crossedBottom = previousBounds.top >= solid.y + solid.height
@@ -1378,6 +1564,7 @@
       spawnItem();
       spawnClock = Math.max(0.48, 1.08 - elapsed * 0.008) + Math.random() * 0.26;
     }
+    updateFallingBooks(delta);
 
     for (let i = items.length - 1; i >= 0; i -= 1) {
       const item = items[i];
@@ -1391,13 +1578,13 @@
 
       if (caught) {
         if (item.type === "book") score += 1;
-        else lives -= 1;
+        else takePlayerDamage();
         items.splice(i, 1);
         continue;
       }
 
       if (item.type === "book" && item.y - item.height / 2 > FLOOR_Y) {
-        lives -= 1;
+        takePlayerDamage();
         items.splice(i, 1);
       } else if (item.y - item.height / 2 > HEIGHT) {
         items.splice(i, 1);
