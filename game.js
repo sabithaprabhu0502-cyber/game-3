@@ -20,7 +20,7 @@
   const decorativeElements = [
     { type: "wall" },
     createBookcase(28, 54, 904, 2, 52, 1),
-    createBookcase(35, 198, 770, 2, 52, 4),
+    createBookcase(35, 198, 770, 1, 52, 4),
     createBookcase(815, 198, 110, 1, 52, 7),
     { type: "clock", x: 480, y: 33, radius: 22 },
     { type: "portrait", x: 76, y: 267, width: 68, height: 83 },
@@ -33,6 +33,8 @@
     { type: "platform", x: 132, y: 400, width: 196, height: 18 },
     { type: "platform", x: 374, y: 365, width: 184, height: 18 },
     { type: "platform", x: 624, y: 400, width: 180, height: 18 },
+    { type: "obstacle", x: 300, y: 476, width: 42, height: 24 },
+    { type: "obstacle", x: 570, y: 472, width: 46, height: 28 },
     { type: "exit", x: 846, y: 278, width: 74, height: 142, open: false },
   ];
   const exitDoor = interactiveElements.find((element) => element.type === "exit");
@@ -61,6 +63,54 @@
   function roundedRect(x, y, width, height, radius) {
     ctx.beginPath();
     ctx.roundRect(x, y, width, height, radius);
+  }
+
+  function intersectsAABB(first, second) {
+    return first.left < second.x + second.width
+      && first.right > second.x
+      && first.top < second.y + second.height
+      && first.bottom > second.y;
+  }
+
+  function playerAABB() {
+    return {
+      left: player.x - PLAYER_WIDTH / 2,
+      right: player.x + PLAYER_WIDTH / 2,
+      top: player.y,
+      bottom: player.y + PLAYER_HEIGHT,
+    };
+  }
+
+  function getSolidObjects() {
+    const solids = decorativeElements
+      .filter((element) => element.type === "bookcase" || element.type === "ladder")
+      .map((element) => ({
+        type: element.type,
+        x: element.type === "ladder" ? element.x - 8 : element.x,
+        y: element.y,
+        width: element.type === "ladder" ? 39 : element.width,
+        height: element.type === "ladder"
+          ? element.height
+          : element.rows.length * (element.rowHeight + 12),
+      }));
+
+    interactiveElements.forEach((element) => {
+      if (element.type === "platform") {
+        // Platforms block from above so the player can jump through their undersides.
+        solids.push({ ...element, oneWayTop: true, noHorizontal: true });
+      } else if (element.type === "obstacle") {
+        solids.push({ ...element, oneWayTop: true });
+      } else if (element.type === "exit" && !element.open) {
+        solids.push(element);
+      }
+    });
+
+    solids.push(
+      { type: "wall", x: -64, y: -HEIGHT, width: 64, height: HEIGHT * 3 },
+      { type: "wall", x: WIDTH, y: -HEIGHT, width: 64, height: HEIGHT * 3 },
+      { type: "wall", x: 0, y: -64, width: WIDTH, height: 64 }
+    );
+    return solids;
   }
 
   function createBookcase(x, y, width, rowCount, rowHeight, seed) {
@@ -307,6 +357,18 @@
         }
       } else if (element.type === "exit") {
         drawExitDoor(element);
+      } else if (element.type === "obstacle") {
+        ctx.fillStyle = "rgba(14, 9, 7, 0.3)";
+        ctx.fillRect(element.x + 4, element.y + element.height, element.width, 5);
+        ctx.fillStyle = "#70482e";
+        ctx.fillRect(element.x, element.y + 6, element.width, element.height - 6);
+        ctx.fillStyle = "#b17b4d";
+        ctx.fillRect(element.x - 2, element.y, element.width + 4, 8);
+        ctx.strokeStyle = "#d1a16a";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(element.x + 5, element.y + 10, element.width - 10, element.height - 14);
+        ctx.fillStyle = "rgba(240, 218, 180, 0.7)";
+        ctx.fillRect(element.x + 12, element.y + 14, element.width - 24, 2);
       }
     });
 
@@ -612,7 +674,7 @@
     if (state === "title") {
       drawOverlay(
         "Night Shift",
-        ["The shelves are restless tonight.", "Catch falling books and dodge the ink bottles.", "Run and jump your way through the 60-second shift."],
+        ["The shelves are restless tonight.", "Catch books, dodge ink, and jump the return bins.", "Reach the exit or finish your 60-second shift."],
         "CLICK OR PRESS ENTER TO BEGIN"
       );
     } else if (state === "over") {
@@ -644,6 +706,7 @@
     player.state = "idle";
     player.animTime = 0;
     pointerX = null;
+    keys.clear();
     leftThroughExit = false;
     exitDoor.open = false;
   }
@@ -691,26 +754,66 @@
       player.x = WIDTH - halfWidth;
       player.vx = Math.min(0, player.vx);
     }
+    const solids = getSolidObjects();
+    for (const solid of solids) {
+      if (solid.noHorizontal) continue;
+      const bounds = playerAABB();
+      if (!intersectsAABB(bounds, solid)) continue;
+      if (player.vx > 0) player.x = solid.x - halfWidth;
+      else if (player.vx < 0) player.x = solid.x + solid.width + halfWidth;
+      player.vx = 0;
+    }
 
     if (keys.has("ArrowDown") || keys.has("s")) {
       if (!player.onGround) player.vy = Math.min(player.vy + 850 * delta, 900);
     }
-    const previousBottom = player.y + PLAYER_HEIGHT;
+    const previousBounds = playerAABB();
     player.vy += GRAVITY * delta;
     player.y += player.vy * delta;
     let landed = false;
-    if (player.vy >= 0) {
-      for (const platform of interactiveElements) {
-        if (platform.type !== "platform") continue;
-        const overlapsPlatform = player.x + halfWidth > platform.x
-          && player.x - halfWidth < platform.x + platform.width;
-        if (overlapsPlatform && previousBottom <= platform.y && player.y + PLAYER_HEIGHT >= platform.y) {
-          player.y = platform.y - PLAYER_HEIGHT;
+    for (const solid of solids) {
+      const bounds = playerAABB();
+      const overlapsHorizontally = bounds.right > solid.x && bounds.left < solid.x + solid.width;
+      if (!overlapsHorizontally) continue;
+
+      const crossedTop = previousBounds.bottom <= solid.y && bounds.bottom >= solid.y;
+      const crossedBottom = previousBounds.top >= solid.y + solid.height
+        && bounds.top <= solid.y + solid.height;
+      if (solid.oneWayTop) {
+        if (player.vy >= 0 && crossedTop) {
+          player.y = solid.y - PLAYER_HEIGHT;
           player.vy = 0;
           player.onGround = true;
           landed = true;
           break;
         }
+        continue;
+      }
+
+      if (player.vy > 0 && crossedTop) {
+        player.y = solid.y - PLAYER_HEIGHT;
+        player.vy = 0;
+        player.onGround = true;
+        landed = true;
+        break;
+      }
+      if (player.vy < 0 && crossedBottom) {
+        player.y = solid.y + solid.height;
+        player.vy = 0;
+        break;
+      }
+
+      if (intersectsAABB(bounds, solid)) {
+        if (player.vy > 0) {
+          player.y = solid.y - PLAYER_HEIGHT;
+          player.vy = 0;
+          player.onGround = true;
+          landed = true;
+        } else if (player.vy < 0) {
+          player.y = solid.y + solid.height;
+          player.vy = 0;
+        }
+        break;
       }
     }
     if (!landed && player.y + PLAYER_HEIGHT >= GROUND_Y) {
@@ -804,8 +907,7 @@
       leftThroughExit = true;
       state = "over";
       keys.clear();
-    }
-    else if (!event.repeat && state === "playing" && ["ArrowUp", "w", " "].includes(key) && player.onGround) {
+    } else if (!event.repeat && state === "playing" && ["ArrowUp", "w", " "].includes(key) && player.onGround) {
       player.vy = JUMP_VELOCITY;
       player.onGround = false;
       player.state = "jumping";
