@@ -55,7 +55,7 @@
       height: 14,
       sourceShelf: lowerLeftMovableShelf,
       activeShelfX: 210,
-      active: false,
+      state: "inactive",
     },
     {
       type: "pathway",
@@ -65,7 +65,7 @@
       height: 14,
       sourceShelf: middleMovableShelf,
       activeShelfX: 650,
-      active: false,
+      state: "inactive",
     },
     middleMovableShelf,
     lowerRightMovableShelf,
@@ -159,7 +159,9 @@
   function updatePathwayStates() {
     interactiveElements.forEach((element) => {
       if (element.type !== "pathway") return;
-      element.active = Math.abs(element.sourceShelf.x - element.activeShelfX) <= 8;
+      element.state = Math.abs(element.sourceShelf.x - element.activeShelfX) <= 8
+        ? "active"
+        : "inactive";
     });
   }
 
@@ -180,7 +182,7 @@
 
     interactiveElements.forEach((element) => {
       if (element.type === "pathway") {
-        if (element.active) {
+        if (element.state === "active") {
           solids.push({
             type: "pathway",
             x: element.x,
@@ -358,6 +360,7 @@
     const blocked = solids.some((other) => other !== shelf && intersectsAABB(proposedBounds, other));
     if (blocked) return false;
     shelf.x = nextX;
+    updatePathwayStates();
     return true;
   }
 
@@ -388,6 +391,7 @@
 
     shelf.x = nextX;
     if (playerOnShelf) player.x += amount;
+    updatePathwayStates();
     return true;
   }
 
@@ -940,7 +944,7 @@
     updatePathwayStates();
     interactiveElements.forEach((element) => {
       if (element.type === "pathway") {
-        if (element.active) {
+        if (element.state === "active") {
           ctx.fillStyle = "rgba(14, 9, 7, 0.35)";
           ctx.fillRect(element.x + 7, element.y + element.height, element.width - 14, 8);
           ctx.fillStyle = "#805533";
@@ -1669,6 +1673,7 @@
         element.warningTimer = 0;
       }
     });
+    updatePathwayStates();
     player.x = WIDTH / 2;
     player.y = GROUND_Y - PLAYER_HEIGHT;
     player.vx = 0;
