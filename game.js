@@ -18,10 +18,8 @@
 
   const bookColors = ["#b44b39", "#d4a348", "#496e64", "#405c7b", "#8d5b79"];
   const collectibleBooks = [
-    { id: "red-atlas", label: "Red Atlas", x: 185, y: 382, color: "#b44b39", phase: 0, collected: false },
-    { id: "green-folio", label: "Green Folio", x: 455, y: 347, color: "#496e64", phase: 1.6, collected: false },
-    { id: "blue-ledger", label: "Blue Ledger", x: 690, y: 458, color: "#405c7b", phase: 2.8, collected: false },
-    { id: "golden-volume", label: "Golden Volume", x: 825, y: 292, color: "#d4a348", phase: 4.2, collected: false },
+    { id: "red-atlas", label: "Red Atlas", shortLabel: "ATLAS", x: 185, y: 382, color: "#b44b39", phase: 0, collected: false },
+    { id: "golden-volume", label: "Golden Volume", shortLabel: "GOLD", x: 825, y: 292, color: "#d4a348", phase: 4.2, collected: false },
   ];
   const REQUIRED_BOOKS = collectibleBooks.length;
   const collectedBookIds = new Set();
@@ -45,7 +43,7 @@
     createMovableBookcase(80, 445, 90, 43, 9),
     { type: "obstacle", x: 300, y: 476, width: 42, height: 24 },
     { type: "obstacle", x: 840, y: 472, width: 46, height: 28 },
-    { type: "exit", x: 846, y: 278, width: 74, height: 142, open: false },
+    { type: "exit", x: 846, y: 278, width: 74, height: 142, open: false, locked: true },
   ];
   const exitDoor = interactiveElements.find((element) => element.type === "exit");
   const keys = new Set();
@@ -73,6 +71,30 @@
   function roundedRect(x, y, width, height, radius) {
     ctx.beginPath();
     ctx.roundRect(x, y, width, height, radius);
+  }
+
+  function drawTargetIndicator(x, y, book) {
+    const collected = book.collected && collectedBookIds.has(book.id);
+    ctx.fillStyle = collected ? book.color : "rgba(15, 11, 9, 0.8)";
+    roundedRect(x, y, 12, 12, 3);
+    ctx.fill();
+    ctx.strokeStyle = book.color;
+    ctx.lineWidth = 1.5;
+    roundedRect(x, y, 12, 12, 3);
+    ctx.stroke();
+    if (collected) {
+      ctx.strokeStyle = "#fff0ce";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x + 3, y + 6);
+      ctx.lineTo(x + 5, y + 9);
+      ctx.lineTo(x + 10, y + 3);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#f4dfb6";
+    ctx.font = "bold 9px Georgia, serif";
+    ctx.textAlign = "left";
+    ctx.fillText(book.shortLabel, x + 15, y + 10);
   }
 
   function makeAABB(x, y, width, height) {
@@ -189,6 +211,7 @@
     book.collected = true;
     collectedBookIds.add(book.id);
     score += 1;
+    if (collectedBookIds.size === REQUIRED_BOOKS) exitDoor.locked = false;
     return true;
   }
 
@@ -196,10 +219,10 @@
     const found = collectedBookIds.size;
     if (state === "title") return "Start the shift and recover the target books.";
     if (state === "over" && leftThroughExit) return `Exit reached with ${found}/${REQUIRED_BOOKS} target books.`;
-    if (state === "over" && timeLeft <= 0) return `Shift complete — recovered ${found}/${REQUIRED_BOOKS} target books.`;
+    if (state === "over" && timeLeft <= 0) return `Shift ended — recovered ${found}/${REQUIRED_BOOKS} target books.`;
     if (state === "over") return "Shift ended early. Restart to try again.";
-    if (found === REQUIRED_BOOKS) return "All target books found — reach the exit.";
-    return `Recover target books (${found}/${REQUIRED_BOOKS}) and avoid hazards.`;
+    if (found === REQUIRED_BOOKS) return "Both target books found — reach the exit.";
+    return `Recover both target books (${found}/${REQUIRED_BOOKS}) and avoid hazards.`;
   }
 
   function getInteractionStatus() {
@@ -211,6 +234,7 @@
 
     const exitDistance = Math.abs(player.x - (exitDoor.x + exitDoor.width / 2));
     if (exitDistance < 78) {
+      if (exitDoor.locked) return `Exit locked — find ${REQUIRED_BOOKS - collectedBookIds.size} more book(s).`;
       return player.onGround ? "Press E to leave through the exit." : "Land here to use E at the exit.";
     }
 
@@ -469,7 +493,11 @@
       ctx.fillStyle = "#f2d394";
       ctx.font = "bold 12px Georgia, serif";
       ctx.textAlign = "center";
-      ctx.fillText("E  •  EXIT", exitDoor.x + exitDoor.width / 2, exitDoor.y - 13);
+      ctx.fillText(
+        exitDoor.locked ? `LOCKED  ${collectedBookIds.size}/${REQUIRED_BOOKS}` : "E  •  EXIT",
+        exitDoor.x + exitDoor.width / 2,
+        exitDoor.y - 13
+      );
     }
   }
 
@@ -541,6 +569,15 @@
     ctx.restore();
     ctx.fillStyle = "#d2a268";
     ctx.fillRect(door.x - 9, door.y - 9, door.width + 18, 5);
+    if (door.locked) {
+      ctx.strokeStyle = "#e2bd78";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(door.x + door.width / 2, door.y + 65, 6, Math.PI, 0);
+      ctx.stroke();
+      ctx.fillStyle = "#e2bd78";
+      ctx.fillRect(door.x + door.width / 2 - 8, door.y + 65, 16, 14);
+    }
   }
 
   function drawBook(item) {
@@ -733,6 +770,8 @@
     ctx.font = "11px Georgia, serif";
     ctx.fillStyle = "rgba(244, 223, 182, 0.78)";
     ctx.fillText(`SCORE  ${score}`, 29, 51);
+    drawTargetIndicator(91, 42, collectibleBooks[0]);
+    drawTargetIndicator(151, 42, collectibleBooks[1]);
 
     drawHudPanel(269, 16, 132, 42);
     ctx.fillStyle = "#f2d394";
@@ -842,13 +881,15 @@
     if (state === "title") {
       drawOverlay(
         "Night Shift",
-        ["The shelves are restless tonight.", "Find the colored target books and press E nearby.", "Push shelves to reach higher platforms or head for the exit."],
+        ["The exit is locked until both target books are collected.", "Find the red atlas and golden volume on different shelf levels.", "Push shelves into place, then press E near each book."],
         "CLICK OR PRESS ENTER TO BEGIN"
       );
     } else if (state === "over") {
-      const result = leftThroughExit
-        ? "You found the exit and clocked out!"
-        : timeLeft <= 0 ? "The library is back in order!" : "The night shift got away from you.";
+      let result;
+      if (leftThroughExit) result = "You found the exit and clocked out!";
+      else if (timeLeft <= 0 && exitDoor.locked) result = "The shift ended before both books were found.";
+      else if (timeLeft <= 0) result = "The library is back in order!";
+      else result = "The night shift got away from you.";
       drawOverlay(
         "Shift Complete",
         [result, `You saved ${score} ${score === 1 ? "book" : "books"}.`, "Ready for another round?"],
@@ -870,6 +911,7 @@
     collectibleBooks.forEach((book) => {
       book.collected = false;
     });
+    exitDoor.locked = true;
     player.x = WIDTH / 2;
     player.y = GROUND_Y - PLAYER_HEIGHT;
     player.vx = 0;
@@ -1037,7 +1079,7 @@
 
     if (lives <= 0 || timeLeft <= 0) {
       state = "over";
-      if (timeLeft <= 0) exitDoor.open = true;
+      if (timeLeft <= 0 && !exitDoor.locked) exitDoor.open = true;
     }
   }
 
@@ -1080,6 +1122,7 @@
     if ((key === "Enter" || key === " ") && state !== "playing") startGame();
     else if (!event.repeat && key === "e" && state === "playing") {
       if (!collectNearbyBook() && player.onGround
+        && !exitDoor.locked
         && Math.abs(player.x - (exitDoor.x + exitDoor.width / 2)) < 78) {
         exitDoor.open = true;
         leftThroughExit = true;
