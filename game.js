@@ -28,6 +28,8 @@
     GAME_OVER: "GAME_OVER",
   });
   const BOOK_COLLECTED_DURATION = 0.65;
+  const AUDIO_MUTE_BOUNDS = { left: 608, right: 640, top: 32, bottom: 54 };
+  const AUDIO_SLIDER_BOUNDS = { left: 650, right: 722, top: 35, bottom: 49 };
   const ROUND_LENGTH = 60;
   const MOVE_WARNING_DURATION = 1.5;
 
@@ -58,6 +60,9 @@
     shelf.switchControlled = true;
     shelf.switchTargetX = shelf.x;
     shelf.switchMoving = false;
+    shelf.switchVelocity = 0;
+    shelf.switchAcceleration = 180;
+    shelf.switchTrailTimer = 0;
   });
   const leftPlatformRoutes = [
     [{ x: 40, y: 368 }, { x: 160, y: 368 }],
@@ -171,6 +176,18 @@
   let uiTransitionAlpha = 1;
   let screenFlash = 0;
   let trailEmissionTimer = 0;
+  let audioContext = null;
+  let masterGain = null;
+  let musicGain = null;
+  let sfxGain = null;
+  let musicStarted = false;
+  let audioMuted = false;
+  let audioVolume = 0.38;
+  let adjustingVolume = false;
+  let completionTime = 0;
+  let completionScore = 0;
+  let completionBooks = 0;
+  let completionLives = 0;
   let score = 0;
   let lives = 3;
   let timeLeft = ROUND_LENGTH;
@@ -180,6 +197,7 @@
   let previousTime = 0;
   let pointerX = null;
   let leftThroughExit = false;
+  let lastCollectedBookLabel = "";
   let wrongOrderFeedback = 0;
   let wrongBookId = null;
   const player = {
@@ -206,6 +224,103 @@
       keys.clear();
       pointerX = null;
     }
+    if (musicGain && audioContext) {
+      const target = nextState === GAME_STATES.PAUSED ? 0 : 0.18;
+      musicGain.gain.setTargetAtTime(target, audioContext.currentTime, 0.12);
+    }
+  }
+
+  function initializeAudio() {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    if (!audioContext) {
+      audioContext = new AudioContextClass();
+      masterGain = audioContext.createGain();
+      musicGain = audioContext.createGain();
+      sfxGain = audioContext.createGain();
+      masterGain.gain.value = audioMuted ? 0 : audioVolume;
+      musicGain.gain.value = 0.18;
+      sfxGain.gain.value = 0.65;
+      musicGain.connect(masterGain);
+      sfxGain.connect(masterGain);
+      masterGain.connect(audioContext.destination);
+    }
+    if (audioContext.state === "suspended") audioContext.resume();
+    if (musicStarted) return;
+    const notes = [110, 164.81, 220];
+    notes.forEach((frequency, index) => {
+      const oscillator = audioContext.createOscillator();
+      const noteGain = audioContext.createGain();
+      oscillator.type = "sine";
+      oscillator.frequency.value = frequency;
+      noteGain.gain.value = index === 0 ? 0.17 : 0.07;
+      oscillator.connect(noteGain);
+      noteGain.connect(musicGain);
+      oscillator.start();
+    });
+    musicStarted = true;
+  }
+
+  function updateAudioOutput() {
+    if (!audioContext || !masterGain) return;
+    masterGain.gain.setTargetAtTime(
+      audioMuted ? 0 : audioVolume,
+      audioContext.currentTime,
+      0.04
+    );
+  }
+
+  function playSound(effect) {
+    if (!audioContext || !sfxGain || audioMuted) return;
+    const sounds = {
+      jump: [300, 470, 0.12, 0.12],
+      land: [145, 85, 0.11, 0.14],
+      book: [520, 920, 0.24, 0.16],
+      switch: [260, 520, 0.18, 0.14],
+      shelf: [120, 72, 0.34, 0.18],
+      hit: [180, 62, 0.24, 0.22],
+      complete: [440, 880, 0.55, 0.2],
+    };
+    const sound = sounds[effect];
+    if (!sound) return;
+    const now = audioContext.currentTime;
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    oscillator.type = effect === "hit" || effect === "shelf" ? "triangle" : "sine";
+    oscillator.frequency.setValueAtTime(sound[0], now);
+    oscillator.frequency.exponentialRampToValueAtTime(sound[1], now + sound[2]);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(sound[3], now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + sound[2]);
+    oscillator.connect(gain);
+    gain.connect(sfxGain);
+    oscillator.start(now);
+    oscillator.stop(now + sound[2] + 0.02);
+  }
+
+  function adjustAudioAt(x) {
+    audioVolume = Math.max(0, Math.min(1, (x - AUDIO_SLIDER_BOUNDS.left) / (
+      AUDIO_SLIDER_BOUNDS.right - AUDIO_SLIDER_BOUNDS.left
+    )));
+    updateAudioOutput();
+  }
+
+  function handleAudioControl(point) {
+    if (point.x >= AUDIO_MUTE_BOUNDS.left && point.x <= AUDIO_MUTE_BOUNDS.right
+      && point.y >= AUDIO_MUTE_BOUNDS.top && point.y <= AUDIO_MUTE_BOUNDS.bottom) {
+      initializeAudio();
+      audioMuted = !audioMuted;
+      updateAudioOutput();
+      return true;
+    }
+    if (point.x >= AUDIO_SLIDER_BOUNDS.left && point.x <= AUDIO_SLIDER_BOUNDS.right
+      && point.y >= AUDIO_SLIDER_BOUNDS.top && point.y <= AUDIO_SLIDER_BOUNDS.bottom) {
+      initializeAudio();
+      adjustingVolume = true;
+      adjustAudioAt(point.x);
+      return true;
+    }
+    return false;
   }
 
   function spawnParticles(x, y, count, colors, speed, life) {
@@ -345,12 +460,38 @@
       if (Math.abs(distance) < 0.5) {
         shelf.x = shelf.switchTargetX;
         shelf.switchMoving = false;
+        shelf.switchVelocity = 0;
         updatePathwayStates();
+        playSound("shelf");
         scheduleHazardPattern();
         return;
       }
-      const amount = Math.sign(distance) * Math.min(Math.abs(distance), shelf.autoSpeed * delta);
-      tryMoveShelfAutomatically(shelf, amount, solids);
+      const next = advancePlatformAxis(
+        shelf.x,
+        shelf.switchTargetX,
+        shelf.switchVelocity,
+        shelf.autoSpeed,
+        shelf.switchAcceleration,
+        delta
+      );
+      if (!tryMoveShelfAutomatically(shelf, next.position - shelf.x, solids)) {
+        shelf.switchVelocity = 0;
+        return;
+      }
+      shelf.switchVelocity = next.velocity;
+      shelf.switchTrailTimer = Math.max(0, shelf.switchTrailTimer - delta);
+      if (shelf.switchTrailTimer === 0) {
+        spawnParticles(shelf.x + shelf.width / 2, shelf.y + shelf.height, 2, ["#c08b52", "#d4a348"], 34, 0.24);
+        shelf.switchTrailTimer = 0.12;
+      }
+      if (Math.abs(shelf.switchTargetX - shelf.x) < 0.5) {
+        shelf.x = shelf.switchTargetX;
+        shelf.switchMoving = false;
+        shelf.switchVelocity = 0;
+        updatePathwayStates();
+        playSound("shelf");
+        scheduleHazardPattern();
+      }
     });
   }
 
@@ -794,6 +935,7 @@
     player.damageFlash = 0.65;
     screenFlash = Math.max(screenFlash, 0.28);
     spawnParticles(player.x, player.y + PLAYER_HEIGHT / 2, 12, ["#f07867", "#d46d58", "#f4dfb6"], 150, 0.42);
+    playSound("hit");
     return true;
   }
 
@@ -943,6 +1085,8 @@
     puzzleSwitch.state = active ? "active" : "idle";
     puzzleSwitch.shelf.switchTargetX = puzzleSwitch.shelfPositions[configurationIndex];
     puzzleSwitch.shelf.switchMoving = true;
+    puzzleSwitch.shelf.switchVelocity = 0;
+    puzzleSwitch.shelf.switchTrailTimer = 0;
     puzzleSwitch.shelf.autoMoving = false;
     puzzleSwitch.shelf.warningActive = false;
     puzzleSwitch.shelf.warningTimer = 0;
@@ -950,6 +1094,7 @@
       puzzleSwitch.platform,
       puzzleSwitch.platformRoutes[configurationIndex]
     );
+    playSound("switch");
     return true;
   }
 
@@ -980,7 +1125,9 @@
     book.collected = true;
     collectedBookIds.add(book.id);
     score += 1;
+    lastCollectedBookLabel = book.label;
     spawnParticles(book.x, book.y, 22, [book.color, "#d4a348", "#f4dfb6"], 190, 0.7);
+    playSound("book");
     if (collectedBookIds.size === REQUIRED_BOOKS) exitDoor.locked = false;
     transitionTo(GAME_STATES.BOOK_COLLECTED, BOOK_COLLECTED_DURATION);
     return true;
@@ -1893,6 +2040,25 @@
     ctx.fillStyle = "rgba(244, 223, 182, 0.75)";
     ctx.fillText("THE OLD TOWN LIBRARY", WIDTH / 2, 53);
 
+    drawHudPanel(600, 16, 130, 42);
+    ctx.fillStyle = "#d8b980";
+    ctx.font = "bold 9px Georgia, serif";
+    ctx.textAlign = "left";
+    ctx.fillText("AUDIO", 608, 27);
+    ctx.fillStyle = audioMuted ? "#6d5e4d" : "#b17b4d";
+    roundedRect(608, 33, 32, 18, 4);
+    ctx.fill();
+    ctx.fillStyle = "#f4dfb6";
+    ctx.font = "bold 9px Georgia, serif";
+    ctx.textAlign = "center";
+    ctx.fillText(audioMuted ? "MUTED" : "M", 624, 46);
+    ctx.fillStyle = "rgba(244, 223, 182, 0.28)";
+    roundedRect(650, 39, 72, 7, 3);
+    ctx.fill();
+    ctx.fillStyle = "#d4a348";
+    roundedRect(650, 39, 72 * audioVolume, 7, 3);
+    ctx.fill();
+
     drawHudPanel(742, 16, 202, 42);
     ctx.fillStyle = "#f4dfb6";
     ctx.font = "bold 12px Georgia, serif";
@@ -1948,6 +2114,8 @@
   }
 
   function drawOverlay(title, lines, prompt) {
+    ctx.save();
+    ctx.globalAlpha *= uiTransitionAlpha;
     ctx.fillStyle = "rgba(20, 15, 13, 0.72)";
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
     ctx.fillStyle = "rgba(55, 39, 29, 0.96)";
@@ -1971,6 +2139,7 @@
     ctx.fillStyle = "rgba(245, 223, 184, 0.66)";
     ctx.font = "14px Georgia, serif";
     ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    E: SWITCH / COLLECT / EXIT", WIDTH / 2, 402);
+    ctx.restore();
   }
 
   function draw() {
@@ -1980,36 +2149,55 @@
     drawCollectibleBooks();
     items.forEach((item) => item.type === "book" ? drawBook(item) : drawInk(item));
     drawPlayer();
+    drawEffects();
 
-    if (state === "title") {
+    if (screenFlash > 0) {
+      ctx.fillStyle = `rgba(190, 28, 25, ${screenFlash})`;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    }
+
+    if (gameState === GAME_STATES.INTRO) {
       drawOverlay(
         "Night Shift",
         [
           "Collect all three target books in the numbered HUD order.",
           "Red Atlas → Green Ledger → Golden Volume.",
           "Use brass switches to move shelves and lifts.",
-          "Ride moving platforms; keep clear of the rotating shelf.",
+          "Levers unlock in order; wait for shelf alignment.",
           "Dodge falling books, sliding carts, and shelf blockers.",
         ],
         "CLICK OR PRESS ENTER TO BEGIN"
       );
-    } else if (state === "over") {
-      let result;
-      if (leftThroughExit) result = "You found the exit and clocked out!";
-      else if (timeLeft <= 0 && exitDoor.locked) result = "The shift ended before all three books were found.";
-      else if (timeLeft <= 0) result = "The library is back in order!";
-      else result = "The night shift got away from you.";
+    } else if (gameState === GAME_STATES.PAUSED) {
+      drawOverlay("Paused", ["The library waits while you plan your next move."], "PRESS P OR ESC TO RESUME");
+    } else if (gameState === GAME_STATES.BOOK_COLLECTED) {
+      drawOverlay("Book Collected", [`${lastCollectedBookLabel} secured.`], "SHIFT RESUMES SHORTLY");
+    } else if (gameState === GAME_STATES.LEVEL_COMPLETED) {
       drawOverlay(
-        "Shift Complete",
-        [result, `You saved ${score} ${score === 1 ? "book" : "books"}.`, "Ready for another round?"],
-        "CLICK OR PRESS ENTER TO PLAY AGAIN"
+        "Level Complete",
+        [
+          `Score: ${completionScore}`,
+          `Books collected: ${completionBooks}/${REQUIRED_BOOKS}`,
+          `Lives remaining: ${completionLives}`,
+          `Completion time: ${completionTime.toFixed(1)}s`,
+        ],
+        "PRESS ENTER OR CLICK TO REPLAY"
       );
+    } else if (gameState === GAME_STATES.GAME_OVER) {
+      const result = timeLeft <= 0 && exitDoor.locked
+        ? "The shift ended before all target books were found."
+        : timeLeft <= 0
+          ? "The library is back in order!"
+          : "The night shift got away from you.";
+      drawOverlay("Game Over", [result, `Books collected: ${collectedBookIds.size}/${REQUIRED_BOOKS}`, "Ready for another round?"], "PRESS ENTER OR CLICK TO REPLAY");
     }
+    ctx.save();
+    ctx.globalAlpha *= 0.75 + uiTransitionAlpha * 0.25;
     drawHud();
+    ctx.restore();
   }
 
   function startGame() {
-    state = "playing";
     score = 0;
     lives = 3;
     timeLeft = ROUND_LENGTH;
@@ -2018,6 +2206,15 @@
     elapsed = 0;
     wrongOrderFeedback = 0;
     wrongBookId = null;
+    lastCollectedBookLabel = "";
+    completionTime = 0;
+    completionScore = 0;
+    completionBooks = 0;
+    completionLives = 0;
+    screenFlash = 0;
+    particles.length = 0;
+    playerTrail.length = 0;
+    trailEmissionTimer = 0;
     items.length = 0;
     fallingBooks.length = 0;
     collectedBookIds.clear();
@@ -2032,6 +2229,10 @@
     });
     exitDoor.locked = true;
     movingHazards.forEach((hazard) => {
+      hazard.route = hazard.patternRoutes[0].slice();
+      hazard.pendingRoute = null;
+      hazard.warningActive = false;
+      hazard.warningTimer = 0;
       hazard.x = hazard.route[0];
       hazard.targetIndex = 1;
       hazard.targetX = hazard.route[1];
@@ -2089,6 +2290,21 @@
     keys.clear();
     leftThroughExit = false;
     exitDoor.open = false;
+    transitionTo(GAME_STATES.PLAYING);
+    initializeAudio();
+  }
+
+  function finishLevel() {
+    if (collectedBookIds.size !== REQUIRED_BOOKS || exitDoor.locked) return false;
+    exitDoor.open = true;
+    leftThroughExit = true;
+    completionTime = elapsed;
+    completionScore = score;
+    completionBooks = collectedBookIds.size;
+    completionLives = lives;
+    playSound("complete");
+    transitionTo(GAME_STATES.LEVEL_COMPLETED);
+    return true;
   }
 
   function spawnItem() {
@@ -2107,7 +2323,20 @@
   }
 
   function update(delta) {
-    if (state !== "playing") return;
+    uiTransitionAlpha = Math.min(1, uiTransitionAlpha + delta * 5);
+    screenFlash = Math.max(0, screenFlash - delta * 1.5);
+    if (gameState !== GAME_STATES.PAUSED) {
+      updateParticles(delta);
+      updatePlayerTrail(delta);
+    }
+    if (gameState === GAME_STATES.BOOK_COLLECTED) {
+      stateTimer = Math.max(0, stateTimer - delta);
+      if (stateTimer === 0) transitionTo(GAME_STATES.PLAYING);
+      return;
+    }
+    if (gameState !== GAME_STATES.PLAYING) return;
+
+    const wasGrounded = player.onGround;
     elapsed += delta;
     timeLeft = Math.max(0, ROUND_LENGTH - elapsed);
     wrongOrderFeedback = Math.max(0, wrongOrderFeedback - delta);
@@ -2262,6 +2491,7 @@
     if (landed && !Array.from(JUMP_KEYS).some((key) => keys.has(key))) {
       player.jumpReady = true;
     }
+    if (!wasGrounded && landed) playSound("land");
     player.animTime += delta;
     if (!player.onGround) player.state = player.vy < 0 ? "jumping" : "falling";
     else player.state = Math.abs(player.vx) > 25 ? "walking" : "idle";
@@ -2299,13 +2529,13 @@
     }
 
     if (lives <= 0 || timeLeft <= 0) {
-      state = "over";
       if (timeLeft <= 0 && !exitDoor.locked) exitDoor.open = true;
+      transitionTo(GAME_STATES.GAME_OVER);
     }
   }
 
   function gameLoop(timestamp) {
-    const delta = previousTime ? Math.min((timestamp - previousTime) / 1000, 0.05) : 0;
+    const delta = previousTime ? Math.min((timestamp - previousTime) / 1000, 0.033) : 0;
     previousTime = timestamp;
     update(delta);
     draw();
@@ -2321,46 +2551,82 @@
   }
 
   canvas.addEventListener("pointermove", (event) => {
-    pointerX = canvasPoint(event).x;
+    const point = canvasPoint(event);
+    if (adjustingVolume) {
+      adjustAudioAt(point.x);
+      return;
+    }
+    pointerX = gameState === GAME_STATES.PLAYING ? point.x : null;
   });
 
   canvas.addEventListener("pointerdown", (event) => {
     const point = canvasPoint(event);
-    pointerX = point.x;
     canvas.focus();
-    if (state !== "playing") startGame();
+    initializeAudio();
+    if (handleAudioControl(point)) return;
+    if (gameState === GAME_STATES.PAUSED) {
+      transitionTo(GAME_STATES.PLAYING);
+    } else if (gameState === GAME_STATES.INTRO
+      || gameState === GAME_STATES.GAME_OVER
+      || gameState === GAME_STATES.LEVEL_COMPLETED) {
+      startGame();
+    } else if (gameState === GAME_STATES.PLAYING) {
+      pointerX = point.x;
+    }
   });
 
   canvas.addEventListener("pointerleave", () => {
     pointerX = null;
   });
 
+  window.addEventListener("pointerup", () => {
+    adjustingVolume = false;
+  });
+
   window.addEventListener("keydown", (event) => {
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].includes(key)) event.preventDefault();
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " ", "Escape"].includes(key)) event.preventDefault();
     if (["ArrowLeft", "ArrowRight", "a", "d"].includes(key)) pointerX = null;
+    if (!event.repeat && key === "m") {
+      initializeAudio();
+      audioMuted = !audioMuted;
+      updateAudioOutput();
+      return;
+    }
+    if (!event.repeat && (key === "p" || key === "Escape")) {
+      if (gameState === GAME_STATES.PLAYING) transitionTo(GAME_STATES.PAUSED);
+      else if (gameState === GAME_STATES.PAUSED) transitionTo(GAME_STATES.PLAYING);
+      return;
+    }
+    if ((key === "Enter" || key === " ") && (
+      gameState === GAME_STATES.INTRO
+      || gameState === GAME_STATES.GAME_OVER
+      || gameState === GAME_STATES.LEVEL_COMPLETED
+    )) {
+      startGame();
+      return;
+    }
+    if (gameState !== GAME_STATES.PLAYING) return;
     keys.add(key);
-    if ((key === "Enter" || key === " ") && state !== "playing") startGame();
-    else if (!event.repeat && key === "e" && state === "playing") {
+    if (!event.repeat && key === "e") {
       const nearbySwitch = getNearbySwitch();
       if (nearbySwitch) {
         togglePuzzleSwitch(nearbySwitch);
       } else if (getNearbyCollectible()) {
         collectNearbyBook();
       } else if (player.onGround
+        && collectedBookIds.size === REQUIRED_BOOKS
         && !exitDoor.locked
         && Math.abs(player.x - (exitDoor.x + exitDoor.width / 2)) < 78) {
-        exitDoor.open = true;
-        leftThroughExit = true;
-        state = "over";
-        keys.clear();
+        finishLevel();
       }
-    } else if (!event.repeat && state === "playing" && JUMP_KEYS.has(key)) {
+    } else if (!event.repeat && JUMP_KEYS.has(key)) {
       if (player.onGround && player.jumpReady) {
         player.vy = JUMP_VELOCITY;
         player.onGround = false;
         player.jumpReady = false;
         player.state = "jumping";
+        playSound("jump");
       } else if (!player.onGround) {
         player.jumpReady = false;
       }
@@ -2378,6 +2644,8 @@
 
   window.addEventListener("blur", () => {
     keys.clear();
+    pointerX = null;
+    adjustingVolume = false;
     if (player.vy < 0) player.vy *= JUMP_RELEASE_MULTIPLIER;
     player.jumpReady = true;
   });
