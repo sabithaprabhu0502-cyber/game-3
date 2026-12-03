@@ -20,15 +20,15 @@
   const bookColors = ["#b44b39", "#d4a348", "#496e64", "#405c7b", "#8d5b79"];
   const collectibleBooks = [
     { id: "red-atlas", label: "Red Atlas", shortLabel: "ATLAS", x: 185, y: 382, color: "#b44b39", phase: 0, collected: false },
-    { id: "golden-volume", label: "Golden Volume", shortLabel: "GOLD", x: 825, y: 292, color: "#d4a348", phase: 4.2, collected: false },
+    { id: "golden-volume", label: "Golden Volume", shortLabel: "GOLD", x: 900, y: 182, color: "#d4a348", phase: 4.2, collected: false },
   ];
   const REQUIRED_BOOKS = collectibleBooks.length;
   const collectedBookIds = new Set();
   const decorativeElements = [
     { type: "wall" },
-    createBookcase(28, 54, 904, 2, 52, 1),
+    { ...createBookcase(28, 54, 904, 2, 52, 1), solid: false },
     createBookcase(35, 198, 520, 1, 52, 4),
-    createBookcase(600, 198, 70, 1, 52, 7),
+    createBookcase(600, 198, 40, 1, 52, 7),
     { type: "clock", x: 480, y: 33, radius: 22 },
     { type: "portrait", x: 76, y: 267, width: 68, height: 83 },
     { type: "wallLamp", x: 789, y: 256 },
@@ -38,11 +38,12 @@
   ];
   const interactiveElements = [
     { type: "platform", x: 110, y: 400, width: 150, height: 18 },
-    { type: "platform", x: 390, y: 365, width: 130, height: 18 },
-    { type: "platform", x: 810, y: 310, width: 30, height: 18 },
-    createMovingPlatform(90, 14, [{ x: 530, y: 368 }, { x: 650, y: 368 }], 2.5, 2.5, 78, 260),
-    createMovingPlatform(50, 14, [{ x: 690, y: 286 }, { x: 690, y: 350 }], 4, 2.5, 64, 240),
+    { type: "platform", x: 390, y: 365, width: 80, height: 18 },
+    { type: "platform", x: 875, y: 200, width: 50, height: 18 },
+    createMovingPlatform(90, 14, [{ x: 40, y: 368 }, { x: 160, y: 368 }], 2.5, 2.5, 78, 260),
+    createMovingPlatform(50, 14, [{ x: 790, y: 286 }, { x: 790, y: 200 }], 4, 2.5, 64, 240),
     createRotatingBookshelf(265, 345, 100, 46, 12, [0, Math.PI / 2], 3, 2.5, 1.25, 2.2),
+    createMovableBookcase(480, 345, 50, 34, 13, [480, 650], 0, 0, 30, true),
     createMovableBookcase(520, 438, 60, 50, 6, [520, 760], 3.5, 2.5, 42),
     createMovableBookcase(80, 445, 90, 43, 9, [80, 210], 6, 3, 36),
     { type: "obstacle", x: 300, y: 476, width: 42, height: 24 },
@@ -52,7 +53,7 @@
   const exitDoor = interactiveElements.find((element) => element.type === "exit");
   const movingHazards = [
     createMovingHazard("cart", 355, 466, 48, 34, [355, 460], 78, 210),
-    createMovingHazard("shelfBlocker", 440, 286, 42, 66, [440, 490], 42, 170),
+    createMovingHazard("shelfBlocker", 700, 270, 42, 66, [700, 730], 42, 170),
   ];
   const fallingBooks = [];
   const keys = new Set();
@@ -132,6 +133,7 @@
   function getSolidObjects() {
     const solids = decorativeElements
       .filter((element) => element.type === "bookcase" || element.type === "ladder")
+      .filter((element) => element.solid !== false)
       .map((element) => ({
         type: element.type,
         x: element.type === "ladder" ? element.x - 8 : element.x,
