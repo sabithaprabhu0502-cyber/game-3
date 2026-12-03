@@ -18,11 +18,12 @@
 
   const bookColors = ["#b44b39", "#d4a348", "#496e64", "#405c7b", "#8d5b79"];
   const collectibleBooks = [
-    { id: "red-atlas", x: 185, y: 382, color: "#b44b39", phase: 0, collected: false },
-    { id: "green-folio", x: 455, y: 347, color: "#496e64", phase: 1.6, collected: false },
-    { id: "blue-ledger", x: 690, y: 458, color: "#405c7b", phase: 2.8, collected: false },
-    { id: "golden-volume", x: 825, y: 292, color: "#d4a348", phase: 4.2, collected: false },
+    { id: "red-atlas", label: "Red Atlas", x: 185, y: 382, color: "#b44b39", phase: 0, collected: false },
+    { id: "green-folio", label: "Green Folio", x: 455, y: 347, color: "#496e64", phase: 1.6, collected: false },
+    { id: "blue-ledger", label: "Blue Ledger", x: 690, y: 458, color: "#405c7b", phase: 2.8, collected: false },
+    { id: "golden-volume", label: "Golden Volume", x: 825, y: 292, color: "#d4a348", phase: 4.2, collected: false },
   ];
+  const REQUIRED_BOOKS = collectibleBooks.length;
   const collectedBookIds = new Set();
   const decorativeElements = [
     { type: "wall" },
@@ -189,6 +190,36 @@
     collectedBookIds.add(book.id);
     score += 1;
     return true;
+  }
+
+  function getCurrentObjective() {
+    const found = collectedBookIds.size;
+    if (state === "title") return "Start the shift and recover the target books.";
+    if (state === "over" && leftThroughExit) return `Exit reached with ${found}/${REQUIRED_BOOKS} target books.`;
+    if (state === "over" && timeLeft <= 0) return `Shift complete — recovered ${found}/${REQUIRED_BOOKS} target books.`;
+    if (state === "over") return "Shift ended early. Restart to try again.";
+    if (found === REQUIRED_BOOKS) return "All target books found — reach the exit.";
+    return `Recover target books (${found}/${REQUIRED_BOOKS}) and avoid hazards.`;
+  }
+
+  function getInteractionStatus() {
+    if (state === "title") return "Press ENTER or click to begin.";
+    if (state === "over") return "Press ENTER or click to restart.";
+
+    const book = getNearbyCollectible();
+    if (book) return `Press E to collect the ${book.label}.`;
+
+    const exitDistance = Math.abs(player.x - (exitDoor.x + exitDoor.width / 2));
+    if (exitDistance < 78) {
+      return player.onGround ? "Press E to leave through the exit." : "Land here to use E at the exit.";
+    }
+
+    const nearShelf = interactiveElements.some((element) => element.type === "movableShelf"
+      && Math.abs(player.x - (element.x + element.width / 2)) < element.width / 2 + PLAYER_WIDTH / 2 + 18
+      && player.y < element.y + element.height
+      && player.y + PLAYER_HEIGHT > element.y);
+    if (nearShelf) return "Walk into this shelf section to push it.";
+    return "Move near a target book or the exit to interact.";
   }
 
   function drawBackground() {
@@ -683,22 +714,35 @@
     ctx.restore();
   }
 
-  function drawHud() {
+  function drawHudPanel(x, y, width, height) {
     ctx.fillStyle = "rgba(28, 20, 17, 0.78)";
-    roundedRect(26, 19, 255, 40, 10);
+    roundedRect(x, y, width, height, 9);
     ctx.fill();
-    ctx.fillStyle = "#f4dfb6";
-    ctx.font = "bold 20px Georgia, serif";
-    ctx.textAlign = "left";
-    ctx.fillText(`BOOKS: ${score}`, 43, 46);
+  }
 
-    ctx.fillStyle = "rgba(28, 20, 17, 0.78)";
-    roundedRect(291, 19, 116, 40, 10);
-    ctx.fill();
+  function drawHud() {
+    const found = collectedBookIds.size;
+    const progress = found / REQUIRED_BOOKS;
+    const progressPercent = Math.round(progress * 100);
+
+    drawHudPanel(16, 16, 244, 42);
+    ctx.fillStyle = "#f4dfb6";
+    ctx.font = "bold 13px Georgia, serif";
+    ctx.textAlign = "left";
+    ctx.fillText(`TARGET BOOKS  ${found} / ${REQUIRED_BOOKS}`, 29, 34);
+    ctx.font = "11px Georgia, serif";
+    ctx.fillStyle = "rgba(244, 223, 182, 0.78)";
+    ctx.fillText(`SCORE  ${score}`, 29, 51);
+
+    drawHudPanel(269, 16, 132, 42);
     ctx.fillStyle = "#f2d394";
-    ctx.font = "bold 14px Georgia, serif";
-    ctx.textAlign = "center";
-    ctx.fillText(`FOUND ${collectedBookIds.size}/${collectibleBooks.length}`, 349, 44);
+    ctx.font = "bold 13px Georgia, serif";
+    ctx.textAlign = "left";
+    ctx.fillText(`LIVES  ${lives}`, 280, 42);
+    for (let i = 0; i < 3; i += 1) {
+      ctx.fillStyle = i < lives ? "#d46d58" : "rgba(212, 109, 88, 0.25)";
+      drawHeart(347 + i * 17, 40, 6);
+    }
 
     ctx.textAlign = "center";
     ctx.fillStyle = "#f4dfb6";
@@ -708,18 +752,50 @@
     ctx.fillStyle = "rgba(244, 223, 182, 0.75)";
     ctx.fillText("THE OLD TOWN LIBRARY", WIDTH / 2, 53);
 
-    ctx.textAlign = "right";
-    ctx.fillStyle = "rgba(28, 20, 17, 0.78)";
-    roundedRect(WIDTH - 213, 19, 187, 40, 10);
-    ctx.fill();
+    drawHudPanel(742, 16, 202, 42);
     ctx.fillStyle = "#f4dfb6";
-    ctx.font = "bold 18px Georgia, serif";
-    ctx.fillText(`${Math.ceil(timeLeft)}s`, WIDTH - 42, 45);
+    ctx.font = "bold 12px Georgia, serif";
     ctx.textAlign = "left";
-    for (let i = 0; i < 3; i += 1) {
-      ctx.fillStyle = i < lives ? "#d46d58" : "rgba(212, 109, 88, 0.25)";
-      drawHeart(WIDTH - 192 + i * 24, 39, 8);
+    ctx.fillText("TIME", 757, 42);
+    ctx.font = "bold 19px Georgia, serif";
+    ctx.textAlign = "right";
+    ctx.fillText(`${Math.ceil(timeLeft)}s`, 929, 44);
+
+    drawHudPanel(16, 66, 340, 42);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#d8b980";
+    ctx.font = "bold 10px Georgia, serif";
+    ctx.fillText("CURRENT OBJECTIVE", 29, 80);
+    ctx.fillStyle = "#f4dfb6";
+    ctx.font = "12px Georgia, serif";
+    ctx.fillText(getCurrentObjective(), 29, 98);
+
+    drawHudPanel(366, 66, 224, 42);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#d8b980";
+    ctx.font = "bold 10px Georgia, serif";
+    ctx.fillText("LEVEL PROGRESS", 379, 80);
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#f4dfb6";
+    ctx.font = "bold 11px Georgia, serif";
+    ctx.fillText(`${progressPercent}%`, 577, 80);
+    ctx.fillStyle = "rgba(244, 223, 182, 0.22)";
+    roundedRect(379, 87, 198, 9, 4);
+    ctx.fill();
+    if (progress > 0) {
+      ctx.fillStyle = "#d4a348";
+      roundedRect(379, 87, 198 * progress, 9, 4);
+      ctx.fill();
     }
+
+    drawHudPanel(600, 66, 344, 42);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#d8b980";
+    ctx.font = "bold 10px Georgia, serif";
+    ctx.fillText("INTERACTION", 613, 80);
+    ctx.fillStyle = "#f4dfb6";
+    ctx.font = "12px Georgia, serif";
+    ctx.fillText(getInteractionStatus(), 613, 98);
   }
 
   function drawHeart(x, y, size) {
@@ -762,7 +838,6 @@
     drawCollectibleBooks();
     items.forEach((item) => item.type === "book" ? drawBook(item) : drawInk(item));
     drawPlayer();
-    drawHud();
 
     if (state === "title") {
       drawOverlay(
@@ -780,6 +855,7 @@
         "CLICK OR PRESS ENTER TO PLAY AGAIN"
       );
     }
+    drawHud();
   }
 
   function startGame() {
