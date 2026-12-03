@@ -6,8 +6,14 @@
   const WIDTH = 960;
   const HEIGHT = 540;
   const FLOOR_Y = 420;
-  const PLAYER_Y = 448;
-  const PLAYER_WIDTH = 112;
+  const GROUND_Y = 500;
+  const PLAYER_WIDTH = 38;
+  const PLAYER_HEIGHT = 78;
+  const MOVE_ACCELERATION = 1900;
+  const MAX_RUN_SPEED = 300;
+  const FRICTION = 2100;
+  const GRAVITY = 1500;
+  const JUMP_VELOCITY = -560;
   const ROUND_LENGTH = 60;
 
   const bookColors = ["#b44b39", "#d4a348", "#496e64", "#405c7b", "#8d5b79"];
@@ -21,7 +27,16 @@
   let elapsed = 0;
   let previousTime = 0;
   let pointerX = null;
-  const player = { x: WIDTH / 2, targetX: WIDTH / 2 };
+  const player = {
+    x: WIDTH / 2,
+    y: GROUND_Y - PLAYER_HEIGHT,
+    vx: 0,
+    vy: 0,
+    onGround: true,
+    facing: 1,
+    state: "idle",
+    animTime: 0,
+  };
 
   function roundedRect(x, y, width, height, radius) {
     ctx.beginPath();
@@ -139,36 +154,132 @@
   }
 
   function drawPlayer() {
-    const x = player.x;
+    const heightAboveGround = GROUND_Y - (player.y + PLAYER_HEIGHT);
+    const shadowScale = Math.max(0.45, 1 - heightAboveGround / 180);
     ctx.fillStyle = "rgba(13, 10, 8, 0.36)";
     ctx.beginPath();
-    ctx.ellipse(x, PLAYER_Y + 54, 70, 9, 0, 0, Math.PI * 2);
+    ctx.ellipse(player.x, GROUND_Y + 3, 25 * shadowScale, 5 * shadowScale, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = "#25211f";
+    const step = player.state === "walking" ? Math.sin(player.animTime * 13) * 6 : 0;
+    const idleBob = player.state === "idle" ? Math.sin(player.animTime * 2.8) * 1.5 : 0;
+    const armSwing = player.state === "walking" ? Math.sin(player.animTime * 13) * 5 : 0;
+    const armLift = player.state === "jumping" ? -12 : player.state === "falling" ? -2 : 0;
+
+    ctx.save();
+    ctx.translate(player.x, player.y + idleBob);
+    ctx.scale(player.facing, 1);
+    ctx.lineCap = "round";
+
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = "#302a29";
     ctx.beginPath();
-    ctx.arc(x - 35, PLAYER_Y + 56, 9, 0, Math.PI * 2);
-    ctx.arc(x + 35, PLAYER_Y + 56, 9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#b07a47";
-    ctx.fillRect(x - 58, PLAYER_Y + 4, 116, 8);
-    ctx.fillStyle = "#70482e";
-    ctx.fillRect(x - 54, PLAYER_Y + 12, 108, 38);
-    ctx.fillStyle = "#a76d3e";
-    ctx.fillRect(x - 51, PLAYER_Y + 13, 102, 5);
-    ctx.fillStyle = "#4b3023";
-    ctx.fillRect(x - 46, PLAYER_Y + 20, 92, 3);
-
-    for (let i = 0; i < 3; i += 1) {
-      const bookX = x - 34 + i * 24;
-      ctx.fillStyle = bookColors[(i + 1) % bookColors.length];
-      roundedRect(bookX, PLAYER_Y - 13 + (i % 2) * 3, 21, 28, 3);
-      ctx.fill();
-      ctx.fillStyle = "rgba(255, 227, 173, 0.55)";
-      ctx.fillRect(bookX + 4, PLAYER_Y - 8 + (i % 2) * 3, 2, 18);
+    if (player.state === "falling") {
+      ctx.moveTo(-6, 49);
+      ctx.lineTo(-13, 61);
+      ctx.lineTo(-17, 66);
+      ctx.moveTo(6, 49);
+      ctx.lineTo(13, 61);
+      ctx.lineTo(17, 66);
+    } else {
+      ctx.moveTo(-6, 49);
+      ctx.lineTo(-8 + step, 68);
+      ctx.lineTo(-10 + step, 73);
+      ctx.moveTo(6, 49);
+      ctx.lineTo(8 - step, 68);
+      ctx.lineTo(10 - step, 73);
     }
-    ctx.fillStyle = "#d1a46b";
-    ctx.fillRect(x - 60, PLAYER_Y + 2, 120, 4);
+    ctx.stroke();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = "#b17b4d";
+    ctx.beginPath();
+    ctx.moveTo(-10 + step, 73);
+    ctx.lineTo(-3 + step, 73);
+    ctx.moveTo(10 - step, 73);
+    ctx.lineTo(17 - step, 73);
+    ctx.stroke();
+
+    ctx.fillStyle = "#496e64";
+    ctx.beginPath();
+    ctx.moveTo(-12, 28);
+    ctx.lineTo(12, 28);
+    ctx.lineTo(15, 51);
+    ctx.lineTo(-15, 51);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#d8c49e";
+    ctx.fillRect(-6, 29, 12, 15);
+    ctx.fillStyle = "#ad7545";
+    ctx.beginPath();
+    ctx.moveTo(-6, 29);
+    ctx.lineTo(0, 35);
+    ctx.lineTo(6, 29);
+    ctx.lineTo(3, 45);
+    ctx.lineTo(-3, 45);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = "#496e64";
+    ctx.beginPath();
+    if (player.state === "jumping") {
+      ctx.moveTo(-10, 32);
+      ctx.lineTo(-19, 20 + armLift);
+      ctx.lineTo(-17, 12 + armLift);
+      ctx.moveTo(10, 32);
+      ctx.lineTo(19, 20 + armLift);
+      ctx.lineTo(17, 12 + armLift);
+    } else if (player.state === "falling") {
+      ctx.moveTo(-10, 32);
+      ctx.lineTo(-20, 35);
+      ctx.lineTo(-25, 33);
+      ctx.moveTo(10, 32);
+      ctx.lineTo(20, 35);
+      ctx.lineTo(25, 33);
+    } else {
+      ctx.moveTo(-10, 32);
+      ctx.lineTo(-17, 40 + armSwing);
+      ctx.lineTo(-15, 46 + armSwing);
+      ctx.moveTo(10, 32);
+      ctx.lineTo(17, 40 - armSwing);
+      ctx.lineTo(15, 46 - armSwing);
+    }
+    ctx.stroke();
+    ctx.fillStyle = "#d6a77a";
+    ctx.beginPath();
+    ctx.arc(
+      player.state === "jumping" ? -17 : player.state === "falling" ? -25 : -15,
+      player.state === "jumping" ? 12 + armLift : player.state === "falling" ? 33 : 46 + armSwing,
+      4,
+      0,
+      Math.PI * 2
+    );
+    ctx.arc(
+      player.state === "jumping" ? 17 : player.state === "falling" ? 25 : 15,
+      player.state === "jumping" ? 12 + armLift : player.state === "falling" ? 33 : 46 - armSwing,
+      4,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.fillStyle = "#d6a77a";
+    ctx.beginPath();
+    ctx.ellipse(0, 15, 11, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#34251f";
+    ctx.beginPath();
+    ctx.arc(0, 9, 11, Math.PI, Math.PI * 2);
+    ctx.lineTo(10, 16);
+    ctx.lineTo(7, 13);
+    ctx.lineTo(3, 16);
+    ctx.lineTo(-2, 13);
+    ctx.lineTo(-9, 16);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#38251d";
+    ctx.fillRect(4, 17, 2, 2);
+    ctx.restore();
   }
 
   function drawHud() {
@@ -233,7 +344,7 @@
     ctx.fillText(prompt, WIDTH / 2, 374);
     ctx.fillStyle = "rgba(245, 223, 184, 0.66)";
     ctx.font = "14px Georgia, serif";
-    ctx.fillText("MOVE WITH  ← →  OR  A / D  •  MOUSE / TOUCH ALSO WORKS", WIDTH / 2, 402);
+    ctx.fillText("MOVE: ← → / A D    JUMP: ↑ / W / SPACE    QUICK DROP: ↓ / S", WIDTH / 2, 402);
   }
 
   function draw() {
@@ -245,11 +356,11 @@
     if (state === "title") {
       drawOverlay(
         "Night Shift",
-        ["The shelves are restless tonight.", "Catch falling books. Don't let them hit the floor!", "Ink bottles are trouble — dodge them."],
+        ["The shelves are restless tonight.", "Catch falling books and dodge the ink bottles.", "Run and jump your way through the 60-second shift."],
         "CLICK OR PRESS ENTER TO BEGIN"
       );
     } else if (state === "over") {
-      const result = timeLeft <= 0 ? "The library is back in order!" : "Too many books hit the floor.";
+      const result = timeLeft <= 0 ? "The library is back in order!" : "The night shift got away from you.";
       drawOverlay(
         "Shift Complete",
         [result, `You saved ${score} ${score === 1 ? "book" : "books"}.`, "Ready for another round?"],
@@ -267,7 +378,14 @@
     elapsed = 0;
     items.length = 0;
     player.x = WIDTH / 2;
-    player.targetX = WIDTH / 2;
+    player.y = GROUND_Y - PLAYER_HEIGHT;
+    player.vx = 0;
+    player.vy = 0;
+    player.onGround = true;
+    player.facing = 1;
+    player.state = "idle";
+    player.animTime = 0;
+    pointerX = null;
   }
 
   function spawnItem() {
@@ -290,11 +408,45 @@
     elapsed += delta;
     timeLeft = Math.max(0, ROUND_LENGTH - elapsed);
 
-    if (keys.has("ArrowLeft") || keys.has("a")) player.targetX -= 470 * delta;
-    if (keys.has("ArrowRight") || keys.has("d")) player.targetX += 470 * delta;
-    if (pointerX !== null) player.targetX = pointerX;
-    player.targetX = Math.max(PLAYER_WIDTH / 2, Math.min(WIDTH - PLAYER_WIDTH / 2, player.targetX));
-    player.x += (player.targetX - player.x) * Math.min(1, delta * 12);
+    let direction = Number(keys.has("ArrowRight") || keys.has("d"))
+      - Number(keys.has("ArrowLeft") || keys.has("a"));
+    if (direction === 0 && pointerX !== null && Math.abs(pointerX - player.x) > 8) {
+      direction = Math.sign(pointerX - player.x);
+    }
+    if (direction !== 0) {
+      player.vx += direction * MOVE_ACCELERATION * delta;
+      player.facing = direction;
+    } else if (player.vx > 0) {
+      player.vx = Math.max(0, player.vx - FRICTION * delta);
+    } else {
+      player.vx = Math.min(0, player.vx + FRICTION * delta);
+    }
+    player.vx = Math.max(-MAX_RUN_SPEED, Math.min(MAX_RUN_SPEED, player.vx));
+    player.x += player.vx * delta;
+    const halfWidth = PLAYER_WIDTH / 2;
+    if (player.x < halfWidth) {
+      player.x = halfWidth;
+      player.vx = Math.max(0, player.vx);
+    } else if (player.x > WIDTH - halfWidth) {
+      player.x = WIDTH - halfWidth;
+      player.vx = Math.min(0, player.vx);
+    }
+
+    if (keys.has("ArrowDown") || keys.has("s")) {
+      if (!player.onGround) player.vy = Math.min(player.vy + 850 * delta, 900);
+    }
+    player.vy += GRAVITY * delta;
+    player.y += player.vy * delta;
+    if (player.y + PLAYER_HEIGHT >= GROUND_Y) {
+      player.y = GROUND_Y - PLAYER_HEIGHT;
+      player.vy = 0;
+      player.onGround = true;
+    } else {
+      player.onGround = false;
+    }
+    player.animTime += delta;
+    if (!player.onGround) player.state = player.vy < 0 ? "jumping" : "falling";
+    else player.state = Math.abs(player.vx) > 25 ? "walking" : "idle";
 
     spawnClock -= delta;
     if (spawnClock <= 0) {
@@ -307,9 +459,10 @@
       item.y += item.speed * delta;
       item.rotation += item.spin * delta;
 
-      const caught = item.y + item.height / 2 >= PLAYER_Y - 15
-        && item.y - item.height / 2 <= PLAYER_Y + 22
-        && Math.abs(item.x - player.x) < PLAYER_WIDTH / 2 - 5;
+      const caught = item.x + item.width / 2 > player.x - PLAYER_WIDTH / 2
+        && item.x - item.width / 2 < player.x + PLAYER_WIDTH / 2
+        && item.y + item.height / 2 > player.y
+        && item.y - item.height / 2 < player.y + PLAYER_HEIGHT;
 
       if (caught) {
         if (item.type === "book") score += 1;
@@ -362,10 +515,15 @@
 
   window.addEventListener("keydown", (event) => {
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    if (["ArrowLeft", "ArrowRight", " "].includes(key)) event.preventDefault();
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].includes(key)) event.preventDefault();
     if (["ArrowLeft", "ArrowRight", "a", "d"].includes(key)) pointerX = null;
     keys.add(key);
     if ((key === "Enter" || key === " ") && state !== "playing") startGame();
+    else if (!event.repeat && state === "playing" && ["ArrowUp", "w", " "].includes(key) && player.onGround) {
+      player.vy = JUMP_VELOCITY;
+      player.onGround = false;
+      player.state = "jumping";
+    }
   });
 
   window.addEventListener("keyup", (event) => {
