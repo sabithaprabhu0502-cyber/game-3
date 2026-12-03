@@ -27,7 +27,7 @@
     { type: "wall" },
     createBookcase(28, 54, 904, 2, 52, 1),
     createBookcase(35, 198, 520, 1, 52, 4),
-    createBookcase(600, 198, 180, 1, 52, 7),
+    createBookcase(600, 198, 70, 1, 52, 7),
     { type: "clock", x: 480, y: 33, radius: 22 },
     { type: "portrait", x: 76, y: 267, width: 68, height: 83 },
     { type: "wallLamp", x: 789, y: 256 },
@@ -39,6 +39,8 @@
     { type: "platform", x: 110, y: 400, width: 150, height: 18 },
     { type: "platform", x: 390, y: 365, width: 130, height: 18 },
     { type: "platform", x: 810, y: 310, width: 30, height: 18 },
+    createMovingPlatform(90, 14, [{ x: 530, y: 368 }, { x: 650, y: 368 }], 2.5, 2.5, 78, 260),
+    createMovingPlatform(50, 14, [{ x: 690, y: 286 }, { x: 690, y: 350 }], 4, 2.5, 64, 240),
     createMovableBookcase(520, 438, 60, 50, 6, [520, 760], 3.5, 2.5, 42),
     createMovableBookcase(80, 445, 90, 43, 9, [80, 210], 6, 3, 36),
     { type: "obstacle", x: 300, y: 476, width: 42, height: 24 },
@@ -134,6 +136,8 @@
       if (element.type === "platform") {
         // Platforms block from above so the player can jump through their undersides.
         solids.push({ ...element, oneWayTop: true, noHorizontal: true });
+      } else if (element.type === "movingPlatform") {
+        solids.push(element);
       } else if (element.type === "obstacle") {
         solids.push({ ...element, oneWayTop: true });
       } else if (element.type === "movableShelf") {
@@ -191,6 +195,30 @@
       rows.push({ shelfY, books });
     }
     return { type: "bookcase", mobility: "static", x, y, width, rowHeight, rows };
+  }
+
+  function createMovingPlatform(width, height, route, initialDelay, interval, speed, acceleration) {
+    return {
+      type: "movingPlatform",
+      x: route[0].x,
+      y: route[0].y,
+      width,
+      height,
+      route,
+      routeIndex: 1,
+      targetX: route[1].x,
+      targetY: route[1].y,
+      vx: 0,
+      vy: 0,
+      autoWait: initialDelay,
+      autoInitialDelay: initialDelay,
+      autoInterval: interval,
+      autoSpeed: speed,
+      autoAcceleration: acceleration,
+      autoMoving: false,
+      oneWayTop: true,
+      noHorizontal: true,
+    };
   }
 
   function tryMoveShelf(shelf, amount, solids) {
@@ -258,6 +286,107 @@
       if (!tryMoveShelfAutomatically(shelf, amount, solids)) {
         shelf.autoMoving = false;
         shelf.autoWait = 0.25;
+      }
+    });
+  }
+
+  function advancePlatformAxis(position, target, velocity, speed, acceleration, delta) {
+    const distance = target - position;
+    if (Math.abs(distance) < 0.5) return { position: target, velocity: 0 };
+
+    const brakingSpeed = Math.sqrt(2 * acceleration * Math.abs(distance));
+    const desiredVelocity = Math.sign(distance) * Math.min(speed, brakingSpeed);
+    const velocityStep = acceleration * delta;
+    const nextVelocity = velocity < desiredVelocity
+      ? Math.min(desiredVelocity, velocity + velocityStep)
+      : Math.max(desiredVelocity, velocity - velocityStep);
+    const movement = nextVelocity * delta;
+    if (Math.sign(movement) === Math.sign(distance) && Math.abs(movement) >= Math.abs(distance)) {
+      return { position: target, velocity: 0 };
+    }
+    return { position: position + movement, velocity: nextVelocity };
+  }
+
+  function tryMovePlatform(platform, nextX, nextY, solids) {
+    if (nextX < 0 || nextX + platform.width > WIDTH || nextY < 0 || nextY + platform.height > GROUND_Y) {
+      return false;
+    }
+    const proposedPlatform = { x: nextX, y: nextY, width: platform.width, height: platform.height };
+    const proposedBounds = makeAABB(nextX, nextY, platform.width, platform.height);
+    if (solids.some((other) => other !== platform && intersectsAABB(proposedBounds, other))) return false;
+
+    const playerBounds = playerAABB();
+    const playerOnPlatform = player.onGround
+      && Math.abs(playerBounds.bottom - platform.y) < 1
+      && playerBounds.right > platform.x
+      && playerBounds.left < platform.x + platform.width;
+    const deltaX = nextX - platform.x;
+    const deltaY = nextY - platform.y;
+    const nextPlayerBounds = makeAABB(
+      player.x + deltaX - PLAYER_WIDTH / 2,
+      player.y + deltaY,
+      PLAYER_WIDTH,
+      PLAYER_HEIGHT
+    );
+    if (nextPlayerBounds.left < 0 || nextPlayerBounds.right > WIDTH) return false;
+    if (!playerOnPlatform && intersectsAABB(nextPlayerBounds, proposedPlatform)) return false;
+    if (playerOnPlatform && solids.some((other) => other !== platform && intersectsAABB(nextPlayerBounds, other))) {
+      return false;
+    }
+
+    platform.x = nextX;
+    platform.y = nextY;
+    if (playerOnPlatform) {
+      player.x += deltaX;
+      player.y += deltaY;
+    }
+    return true;
+  }
+
+  function updateMovingPlatforms(delta) {
+    const solids = getSolidObjects();
+    interactiveElements.forEach((platform) => {
+      if (platform.type !== "movingPlatform") return;
+      if (!platform.autoMoving) {
+        platform.autoWait -= delta;
+        if (platform.autoWait > 0) return;
+        platform.autoMoving = true;
+      }
+
+      const target = platform.route[platform.routeIndex];
+      platform.targetX = target.x;
+      platform.targetY = target.y;
+      const nextX = advancePlatformAxis(
+        platform.x,
+        platform.targetX,
+        platform.vx,
+        platform.autoSpeed,
+        platform.autoAcceleration,
+        delta
+      );
+      const nextY = advancePlatformAxis(
+        platform.y,
+        platform.targetY,
+        platform.vy,
+        platform.autoSpeed,
+        platform.autoAcceleration,
+        delta
+      );
+
+      if (!tryMovePlatform(platform, nextX.position, nextY.position, solids)) {
+        platform.vx = 0;
+        platform.vy = 0;
+        platform.autoMoving = false;
+        platform.autoWait = 0.25;
+        return;
+      }
+      platform.vx = nextX.velocity;
+      platform.vy = nextY.velocity;
+
+      if (platform.x === platform.targetX && platform.y === platform.targetY) {
+        platform.autoMoving = false;
+        platform.routeIndex = (platform.routeIndex + 1) % platform.route.length;
+        platform.autoWait = platform.autoInterval;
       }
     });
   }
@@ -512,7 +641,7 @@
 
   function drawInteractiveElements() {
     interactiveElements.forEach((element) => {
-      if (element.type === "platform") {
+      if (element.type === "platform" || element.type === "movingPlatform") {
         ctx.fillStyle = "rgba(14, 9, 7, 0.35)";
         ctx.fillRect(element.x + 7, element.y + element.height, element.width - 14, 11);
         ctx.fillStyle = "#66412a";
@@ -978,11 +1107,22 @@
     });
     exitDoor.locked = true;
     interactiveElements.forEach((element) => {
-      if (element.type !== "movableShelf") return;
-      element.x = element.autoPositions[0];
-      element.autoTargetIndex = 1;
-      element.autoWait = element.autoInitialDelay;
-      element.autoMoving = false;
+      if (element.type === "movableShelf") {
+        element.x = element.autoPositions[0];
+        element.autoTargetIndex = 1;
+        element.autoWait = element.autoInitialDelay;
+        element.autoMoving = false;
+      } else if (element.type === "movingPlatform") {
+        element.x = element.route[0].x;
+        element.y = element.route[0].y;
+        element.routeIndex = 1;
+        element.targetX = element.route[1].x;
+        element.targetY = element.route[1].y;
+        element.vx = 0;
+        element.vy = 0;
+        element.autoWait = element.autoInitialDelay;
+        element.autoMoving = false;
+      }
     });
     player.x = WIDTH / 2;
     player.y = GROUND_Y - PLAYER_HEIGHT;
@@ -1018,6 +1158,7 @@
     elapsed += delta;
     timeLeft = Math.max(0, ROUND_LENGTH - elapsed);
     updateAutomaticShelves(delta);
+    updateMovingPlatforms(delta);
 
     let direction = Number(keys.has("ArrowRight") || keys.has("d"))
       - Number(keys.has("ArrowLeft") || keys.has("a"));
